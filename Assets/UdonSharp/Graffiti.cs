@@ -10,6 +10,7 @@ public class Graffiti : UdonSharpBehaviour
 	[SerializeField] private GameObject grainChanger;
 	[SerializeField] private Material material;
 	[SerializeField] private Material alphaClearMaterial;
+	[SerializeField] private Material skyMaterial;
 	[SerializeField] private Spray[] sprays;
 	[SerializeField] private ReadRenderTexture RTSync;
 	private Vector4[] positions;
@@ -62,6 +63,7 @@ public class Graffiti : UdonSharpBehaviour
 		alphaClearMaterial.SetVectorArray("_Pos", positions);
 		alphaClearMaterial.SetVectorArray("_Rot", rotations);
 		alphaClearMaterial.SetFloatArray("_Dist", dists);
+		skyMaterial.SetVectorArray("_RotPrev", rotations);
 
 		for (int i = 0; i < sprays.Length; i++)
 		{
@@ -84,6 +86,8 @@ public class Graffiti : UdonSharpBehaviour
 		material.SetVectorArray("_Pos", positions);
 		material.SetVectorArray("_Rot", rotations);
 		material.SetColorArray("_Col", colors);
+		skyMaterial.SetVectorArray("_Rot", rotations);
+		skyMaterial.SetColorArray("_Col", colors);
 		material.SetVector("_Grain1", new Vector4(sprays[0].gr, sprays[1].gr, sprays[2].gr, sprays[3].gr) * 2);
 		material.SetVector("_Grain2", new Vector4(sprays[4].gr, sprays[5].gr, sprays[6].gr, sprays[7].gr) * 2);
 		material.SetInt("_CurrentR", currentRight);

@@ -6,6 +6,7 @@ Shader "Unlit/Floor"
         _LineWidth ("Line Width", Range(0.001, 0.2)) = 0.02
         _FadeDistance ("Fade Distance", Float) = 3.0
         _Color ("Grid Color", Color) = (1,1,1,0.5)
+        _Scale ("Player Scale", Float) = 1.6
     }
 
     SubShader
@@ -58,9 +59,8 @@ Shader "Unlit/Floor"
 
             fixed4 frag(v2f i) : SV_Target
             {
-                if(i.worldPos.y<20.005) discard;
                 _GridSize*=_Scale;
-                _FadeDistance*=(_Scale*min((i.worldPos.y-20)/_GridSize,1));
+                _FadeDistance*=_Scale;
 
                 float2 gridUV = i.worldPos.xz / _GridSize;
 

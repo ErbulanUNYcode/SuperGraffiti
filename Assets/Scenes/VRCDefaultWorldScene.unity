@@ -26,7 +26,7 @@ RenderSettings:
   m_AmbientIntensity: 1
   m_AmbientMode: 1
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 2100000, guid: ccf8e6485a780ac48994a0dad5001478, type: 2}
+  m_SkyboxMaterial: {fileID: 2100000, guid: defc9fa2c0ebe664f8a5ac95e9d10b38, type: 2}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -38,7 +38,7 @@ RenderSettings:
   m_ReflectionIntensity: 1
   m_CustomReflection: {fileID: 0}
   m_Sun: {fileID: 0}
-  m_IndirectSpecularColor: {r: 0.54351395, g: 0.18100175, b: 0.1229122, a: 1}
+  m_IndirectSpecularColor: {r: 0, g: 0, b: 0, a: 1}
   m_UseRadianceAmbientProbe: 0
 --- !u!157 &3
 LightmapSettings:
@@ -792,8 +792,8 @@ MonoBehaviour:
   m_faceColor:
     serializedVersion: 2
     rgba: 4294967295
-  m_fontSize: 14
-  m_fontSizeBase: 14
+  m_fontSize: 0.69
+  m_fontSizeBase: 0.69
   m_fontWeight: 400
   m_enableAutoSizing: 0
   m_fontSizeMin: 18
@@ -3468,6 +3468,11 @@ PrefabInstance:
         type: 3}
       propertyPath: m_Name
       value: Stencil (2)
+      objectReference: {fileID: 0}
+    - target: {fileID: 286205721428194241, guid: 7f85f4565f66dd24386863032fe4e0ea,
+        type: 3}
+      propertyPath: m_IsActive
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 352125188915405425, guid: 7f85f4565f66dd24386863032fe4e0ea,
         type: 3}
@@ -11153,6 +11158,11 @@ PrefabInstance:
       propertyPath: m_Name
       value: Stencil (1)
       objectReference: {fileID: 0}
+    - target: {fileID: 286205721428194241, guid: 7f85f4565f66dd24386863032fe4e0ea,
+        type: 3}
+      propertyPath: m_IsActive
+      value: 1
+      objectReference: {fileID: 0}
     - target: {fileID: 352125188915405425, guid: 7f85f4565f66dd24386863032fe4e0ea,
         type: 3}
       propertyPath: m_AnchorMax.x
@@ -17805,6 +17815,7 @@ MonoBehaviour:
   grainChanger: {fileID: 2104236334}
   material: {fileID: 2100000, guid: f74eca7726fe80b4cb8ad9ca09822c8f, type: 2}
   alphaClearMaterial: {fileID: 2100000, guid: 4b360ca07f0d10547a737e06e3ffb02a, type: 2}
+  skyMaterial: {fileID: 2100000, guid: 0c6e52e64673d224883a20c8e7ebe977, type: 2}
   sprays:
   - {fileID: 375469198}
   - {fileID: 573686336}
@@ -19414,7 +19425,7 @@ MeshRenderer:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1552014198}
-  m_Enabled: 1
+  m_Enabled: 0
   m_CastShadows: 1
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
@@ -28261,54 +28272,54 @@ MonoBehaviour:
   useAssignedLayers: 0
   DynamicPrefabs: []
   DynamicMaterials:
-  - {fileID: 10754, guid: 0000000000000000f000000000000000, type: 0}
-  - {fileID: 2100000, guid: f0859983bbb1e22468397fc97bfa5efd, type: 2}
-  - {fileID: 2100000, guid: b5fe73c89a2b5074eb994f73c1123836, type: 2}
-  - {fileID: 2100000, guid: 48f32ce8d7140f045a2c568df3a8d9bd, type: 2}
-  - {fileID: 2100000, guid: e01134920adbcf549ac7f52ceeb583a2, type: 2}
-  - {fileID: 2100000, guid: c2af845bdfb561149b08ba13167ff040, type: 2}
-  - {fileID: 2100000, guid: f74eca7726fe80b4cb8ad9ca09822c8f, type: 2}
-  - {fileID: 2100000, guid: 34445202b2adf6f40b05522a3275a2fd, type: 2}
-  - {fileID: 2100000, guid: 43d0ae848fdfe6d4495a87f8e80e386b, type: 2}
-  - {fileID: 2100000, guid: dd75a5d3bd47a0c489c0fd71aff39ede, type: 2}
-  - {fileID: 2100000, guid: 89e5faf5a22007e4686b70ab6ecd5d3f, type: 2}
-  - {fileID: 2100000, guid: 1bca23ca87490024fafb1aca962200c5, type: 2}
-  - {fileID: 2100000, guid: 254a177cd9c57e84683d0fd3bd1be46d, type: 2}
-  - {fileID: 2100000, guid: 9c3da12bb7a622d419afe90afafb834c, type: 2}
   - {fileID: 10306, guid: 0000000000000000f000000000000000, type: 0}
-  - {fileID: 2100000, guid: 51d72acecdb1ba249957953415f8e29b, type: 2}
-  - {fileID: 2100000, guid: 28c16ae0dc3bae94ca948e77881c61ed, type: 2}
-  - {fileID: 2100000, guid: 56778de2f4060f14fb06bc8cba7e30b7, type: 2}
-  - {fileID: 2100000, guid: 4b360ca07f0d10547a737e06e3ffb02a, type: 2}
-  - {fileID: 2100000, guid: 9db9f48f3ee803d448488d4368a140f9, type: 2}
-  - {fileID: 2100000, guid: b24ed807dd7dc224baf5390f46738647, type: 2}
-  - {fileID: 2100000, guid: f671944420bee8e4ab57eac6ae5a6238, type: 2}
-  - {fileID: 2100000, guid: 885a01c79ffd5024489a1fb31f3fffb5, type: 2}
-  - {fileID: 2100000, guid: b3889ddf2a4bd9346a4843eb47e0acb1, type: 2}
-  - {fileID: 2100000, guid: 1c30248d2b2542a458cb4485934fc820, type: 2}
-  - {fileID: 2100000, guid: 66bcbbc868f730e4f8619942fd29d04a, type: 2}
-  - {fileID: 2100000, guid: 456af46ab263af342b4596855bead3c9, type: 2}
-  - {fileID: 2100000, guid: e86e7281176dae945bd655f34805ed55, type: 2}
-  - {fileID: 2100000, guid: 49c7ed6d767622b4fadcf200017fd44f, type: 2}
-  - {fileID: 2100000, guid: a393dafb2990e2c4fa0628ace4444efa, type: 2}
-  - {fileID: 2100000, guid: 88aa935393607b6409baa45499f5156b, type: 2}
-  - {fileID: 2100000, guid: 87529c80faca0ef4a881efba652815f3, type: 2}
-  - {fileID: 2100000, guid: 5b91c5c74862dba4d9fc2e8ae3e07b70, type: 2}
   - {fileID: 2100000, guid: 419ae9fed5372564c995339c60fd7ebf, type: 2}
   - {fileID: 2100000, guid: 3f13a5d1eb038764b804d1aabffed55f, type: 2}
-  - {fileID: 2100000, guid: 807abe3923f575e41affc99b8885c096, type: 2}
-  - {fileID: 2100000, guid: 59617d9cb00e3bb4e9f3884252d52434, type: 2}
-  - {fileID: 2100000, guid: a215a6c8039b86c4cbef20585e83eeb4, type: 2}
-  - {fileID: 2100000, guid: b3f736473f3e26e4e8b601bbd94a81db, type: 2}
-  - {fileID: 2100000, guid: f85865c3c376c8345a8b178815e7638e, type: 2}
-  - {fileID: 2100000, guid: 58dadb0d64fdfc44181b853b94a36ffa, type: 2}
+  - {fileID: 2100000, guid: e86e7281176dae945bd655f34805ed55, type: 2}
+  - {fileID: 2100000, guid: 56778de2f4060f14fb06bc8cba7e30b7, type: 2}
+  - {fileID: 2100000, guid: c2af845bdfb561149b08ba13167ff040, type: 2}
+  - {fileID: 2100000, guid: 48f32ce8d7140f045a2c568df3a8d9bd, type: 2}
   - {fileID: 2100000, guid: 6ed2d8327c03636499179362db17264f, type: 2}
-  - {fileID: 2100000, guid: ce3381f3168da3c449029fd1da1d6f54, type: 2}
   - {fileID: 2100000, guid: a7530ba553ed71747b3ffe35b8d32555, type: 2}
+  - {fileID: 2100000, guid: b5fe73c89a2b5074eb994f73c1123836, type: 2}
+  - {fileID: 2100000, guid: b24ed807dd7dc224baf5390f46738647, type: 2}
+  - {fileID: 2100000, guid: 43d0ae848fdfe6d4495a87f8e80e386b, type: 2}
+  - {fileID: 2100000, guid: 9c3da12bb7a622d419afe90afafb834c, type: 2}
+  - {fileID: 2100000, guid: e01134920adbcf549ac7f52ceeb583a2, type: 2}
+  - {fileID: 2100000, guid: f74eca7726fe80b4cb8ad9ca09822c8f, type: 2}
+  - {fileID: 2100000, guid: 49c7ed6d767622b4fadcf200017fd44f, type: 2}
+  - {fileID: 2100000, guid: a215a6c8039b86c4cbef20585e83eeb4, type: 2}
+  - {fileID: 2100000, guid: 1c30248d2b2542a458cb4485934fc820, type: 2}
+  - {fileID: 2100000, guid: dd75a5d3bd47a0c489c0fd71aff39ede, type: 2}
+  - {fileID: 2100000, guid: 87529c80faca0ef4a881efba652815f3, type: 2}
+  - {fileID: 2100000, guid: 4b360ca07f0d10547a737e06e3ffb02a, type: 2}
+  - {fileID: 2100000, guid: b3f736473f3e26e4e8b601bbd94a81db, type: 2}
+  - {fileID: 2100000, guid: 1bca23ca87490024fafb1aca962200c5, type: 2}
+  - {fileID: 2100000, guid: 5b91c5c74862dba4d9fc2e8ae3e07b70, type: 2}
+  - {fileID: 10754, guid: 0000000000000000f000000000000000, type: 0}
+  - {fileID: 2100000, guid: 59617d9cb00e3bb4e9f3884252d52434, type: 2}
+  - {fileID: 2100000, guid: 9db9f48f3ee803d448488d4368a140f9, type: 2}
+  - {fileID: 2100000, guid: b3889ddf2a4bd9346a4843eb47e0acb1, type: 2}
   - {fileID: 2100000, guid: 34f209d23312b2e4d93c27cf47d38f82, type: 2}
+  - {fileID: 2100000, guid: ce3381f3168da3c449029fd1da1d6f54, type: 2}
+  - {fileID: 2100000, guid: 885a01c79ffd5024489a1fb31f3fffb5, type: 2}
   - {fileID: 2100000, guid: 6f4a9d7b874802d4da98cffa7ddbc392, type: 2}
-  - {fileID: 2100000, guid: 3bed809938b12f442a89b4848b8fdc3d, type: 2}
+  - {fileID: 2100000, guid: 807abe3923f575e41affc99b8885c096, type: 2}
+  - {fileID: 2100000, guid: 28c16ae0dc3bae94ca948e77881c61ed, type: 2}
   - {fileID: 2100000, guid: 1a1c71347d58c5d499f8b3bfdc1aadb5, type: 2}
+  - {fileID: 2100000, guid: 89e5faf5a22007e4686b70ab6ecd5d3f, type: 2}
+  - {fileID: 2100000, guid: 88aa935393607b6409baa45499f5156b, type: 2}
+  - {fileID: 2100000, guid: 51d72acecdb1ba249957953415f8e29b, type: 2}
+  - {fileID: 2100000, guid: a393dafb2990e2c4fa0628ace4444efa, type: 2}
+  - {fileID: 2100000, guid: 254a177cd9c57e84683d0fd3bd1be46d, type: 2}
+  - {fileID: 2100000, guid: 66bcbbc868f730e4f8619942fd29d04a, type: 2}
+  - {fileID: 2100000, guid: f671944420bee8e4ab57eac6ae5a6238, type: 2}
+  - {fileID: 2100000, guid: 3bed809938b12f442a89b4848b8fdc3d, type: 2}
+  - {fileID: 2100000, guid: 34445202b2adf6f40b05522a3275a2fd, type: 2}
+  - {fileID: 2100000, guid: f0859983bbb1e22468397fc97bfa5efd, type: 2}
+  - {fileID: 2100000, guid: 58dadb0d64fdfc44181b853b94a36ffa, type: 2}
+  - {fileID: 2100000, guid: 456af46ab263af342b4596855bead3c9, type: 2}
+  - {fileID: 2100000, guid: f85865c3c376c8345a8b178815e7638e, type: 2}
   LightMapsNear: []
   LightMapsFar: []
   LightMode: 0
@@ -29281,6 +29292,11 @@ PrefabInstance:
         type: 3}
       propertyPath: m_Name
       value: Stencil (0)
+      objectReference: {fileID: 0}
+    - target: {fileID: 286205721428194241, guid: 7f85f4565f66dd24386863032fe4e0ea,
+        type: 3}
+      propertyPath: m_IsActive
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 352125188915405425, guid: 7f85f4565f66dd24386863032fe4e0ea,
         type: 3}
