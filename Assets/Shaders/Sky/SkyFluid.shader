@@ -18,6 +18,8 @@ Shader "Skybox/SkyFluid"
 			CGPROGRAM
 			#pragma vertex vert
 			#pragma fragment frag
+			// forced: without these variants a standalone headset gets no per-eye offset
+			#pragma multi_compile _ UNITY_SINGLE_PASS_STEREO STEREO_INSTANCING_ON STEREO_MULTIVIEW_ON
 			#include "UnityCG.cginc"
 
 			samplerCUBE _Sky;

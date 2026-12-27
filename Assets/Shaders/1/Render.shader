@@ -2,7 +2,11 @@ Shader "Graffiti/Render"
 {
 	Properties
 	{
-		_MainTex ("Texture", 2D) = "white" {}
+		_Steps ("Max steps per frame", Range(1, 8)) = 8
+		_Gap ("Distance between steps, in spot radii", Range(0.1, 1)) = 0.35
+		_Noise ("Noise over the gradient", Range(0, 1)) = 1
+		_NoiseTex ("Blue noise 128x128", 2D) = "gray" {}
+		_TrafPrev ("Stencil shots of the last frame", 2DArray) = "" {}
 		_TrafTex0 ("TrafTex 0", 2D) = "white" {}
 		_TrafTex1 ("TrafTex 1", 2D) = "white" {}
 		_TrafTex2 ("TrafTex 2", 2D) = "white" {}
@@ -12,391 +16,292 @@ Shader "Graffiti/Render"
 		_TrafTex6 ("TrafTex 6", 2D) = "white" {}
 		_TrafTex7 ("TrafTex 7", 2D) = "white" {}
 	}
+
+	CGINCLUDE
+	#pragma require 2darray
+	#define STENCIL_HISTORY
+	#include "SprayZone.cginc"
+
+	// The last four poses, 3 is the current frame. w is a random seed
+	float4 _P0[8];
+	float4 _P1[8];
+	float4 _P2[8];
+	float4 _P3[8];
+	float4 _R0[8];
+	float4 _R1[8];
+	float4 _R2[8];
+	float4 _R3[8];
+	// the stencil cameras of the poses 2 and 3
+	float4 _S2[8];
+	float4 _S3[8];
+	float4 _C2[8];
+	float4 _C3[8];
+	// durations of the segments 0-1, 1-2, 2-3, w is the noise phase of the frame
+	float4 _Dt;
+	float4 _Grain1;
+	float4 _Grain2;
+	float _Steps;
+	float _Gap;
+	float _Noise;
+	Texture2D _NoiseTex;
+
+	struct v2f
+	{
+		float4 pos : SV_POSITION;
+		float3 dif : TEXCOORD0;
+		float3 stencil : TEXCOORD1;
+		nointerpolation float4 color : TEXCOORD2;
+		nointerpolation float4 data : TEXCOORD3;// id, grain, random
+		UNITY_VERTEX_OUTPUT_STEREO
+	};
+
+	float Grain(uint id)
+	{
+		return id<4?_Grain1[id]:_Grain2[id-4];
+	}
+
+	// The same mesh is drawn on the canvas and, 20 meters above it, on the visible wall
+	bool IsPreview()
+	{
+		return unity_ObjectToWorld._m13>10;
+	}
+
+	float3 Limit(float3 m,float3 d)
+	{
+		return m*min(1,3*length(d)/max(length(m),1e-6));
+	}
+
+	// Velocity at b, one sided if the other side is a jump
+	float3 Velocity(float3 a,float3 b,float3 c,float ab,float bc,float jump)
+	{
+		float3 v1 = (b-a)/ab;
+		float3 v2 = (c-b)/bc;
+		if(length(b-a)>jump) return v2;
+		if(length(c-b)>jump) return v1;
+		return (v1*bc+v2*ab)/(ab+bc);
+	}
+
+	// Canvas: Catmull-Rom from 1 to 2. Preview: from 2 to 3, starts exactly where and how the canvas curve ends
+	float3 Curve(float3 p0,float3 p1,float3 p2,float3 p3,float t,float jump,bool preview)
+	{
+		float3 a = preview?p2:p1;
+		float3 b = preview?p3:p2;
+		float3 d = b-a;
+		if(length(d)>jump) return b;
+		float3 end = Velocity(p1,p2,p3,_Dt.y,_Dt.z,jump);
+		float3 m1,m2;
+		if(preview)
+		{
+			m1 = Limit(end*_Dt.z,d);
+			m2 = Limit(2*d-m1,d);
+		}
+		else
+		{
+			m1 = Limit(Velocity(p0,p1,p2,_Dt.x,_Dt.y,jump)*_Dt.y,d);
+			m2 = Limit(end*_Dt.y,d);
+		}
+		float t2 = t*t;
+		float t3 = t2*t;
+		return a+d*(3*t2-2*t3)+m1*(t3-2*t2+t)+m2*(t3-t2);
+	}
+
+	float3 Unwrap(float2 angle,float2 origin)
+	{
+		float2 d = angle-origin;
+		return float3(origin+d-6.2831853*round(d/6.2831853),0);
+	}
+
+	// Where the center of the cone hits the wall, w is the radius of the visible spot there
+	float4 Hit(float3 pos,float2 rot,float dist)
+	{
+		float2 s,c;
+		sincos(rot,s,c);
+		float3 dir = float3(c.x*s.y,-s.x,c.x*c.y);
+		float l = min(-pos.z/max(dir.z,0.001),dist*2+0.07);
+		// The spot follows Density(): it grows with the cone and shrinks to a point at the end of the reach
+		float z = saturate((l-0.07)*0.5/dist);
+		float z2 = z*z;
+		float radius = z*dist*0.5*sqrt((1-z2)/(1-0.75*z2));
+		return float4(pos+dir*l,radius);
+	}
+
+	// A resting spray needs one strong step, a fast or a thin one needs many
+	uint StepCount(float3 posA,float2 rotA,float3 posB,float2 rotB,float dist)
+	{
+		float4 a = Hit(posA,rotA,dist);
+		float4 b = Hit(posB,rotB,dist);
+		float n = distance(a.xyz,b.xyz)/(max(min(a.w,b.w),0.005)*_Gap);
+		// Trembling of a hand that holds the spray still must not split the paint:
+		// weak steps are lost in the rounding. So small moves are pressed down, big ones stay
+		return clamp(ceil(n*n/(n+1.5)),1,round(_Steps));
+	}
+
+	v2f Zone(appdata v,bool onlyNeon)
+	{
+		v2f o;
+		UNITY_SETUP_INSTANCE_ID(v);
+		UNITY_INITIALIZE_OUTPUT(v2f,o);
+		UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+
+		uint id = round(v.color.r*255);
+		uint stepId = round(v.color.g*255);
+		bool preview = IsPreview();
+		float dist = _Dist[id];
+		uint steps = preview
+			?StepCount(_P2[id].xyz,_R2[id].xy,_P3[id].xyz,_R3[id].xy,dist)
+			:StepCount(_P1[id].xyz,_R1[id].xy,_P2[id].xyz,_R2[id].xy,dist);
+		float grain = Grain(id);
+		float4 color = preview?_C3[id]:_C2[id];
+
+		bool visible = color.a>0 && stepId<steps;
+		// grains are not smeared: the last step draws them with full power
+		if(grain!=0 && stepId!=steps-1) visible = false;
+		if(onlyNeon && (preview || max(color.r,max(color.g,color.b))<=1)) visible = false;
+
+		float t = (stepId+1.0)/steps;
+		float3 pos = Curve(_P0[id].xyz,_P1[id].xyz,_P2[id].xyz,_P3[id].xyz,t,dist*0.5,preview);
+		float2 origin = _R2[id].xy;
+		float3 rot = Curve(Unwrap(_R0[id].xy,origin),Unwrap(_R1[id].xy,origin),float3(origin,0),Unwrap(_R3[id].xy,origin),t,1,preview);
+		rot.z = preview?_R3[id].z:_R2[id].z;
+
+		float3 ver = v.vertex.xyz;
+		if(!visible || !ProjectZone(ver,pos,rot.xy,dist)) ver = 0;
+		// the canvas cuts the paint at its border by itself, the wall does not
+		if(preview) ver.xy = clamp(ver.xy,float2(-8,0),float2(8,9));
+
+		o.pos = UnityObjectToClipPos(float4(ver,1));
+		o.dif = ToCone(ver,pos,rot,dist);
+		// One shadow for all the steps: from the pose of the last one.
+		// The canvas is one frame behind, so it looks through the shot of the last frame
+		o.stencil = preview?ToShot(ver,_P3[id].xyz,_R3[id].xy,_S3[id]):ToShot(ver,_P2[id].xyz,_R2[id].xy,_S2[id]);
+		o.color = color;
+		o.color.a *= grain==0?1.5/steps:1.5;
+		o.data = float4(id,grain,preview?float2(_P3[id].w,_R3[id].w):float2(_P2[id].w,_R2[id].w));
+		// for the gradient: w is the shift of the noise values in this step.
+		// The canvas is one frame behind, it repeats the noise of the last preview
+		if(grain==0) o.data = float4(id,0,0,float(stepId)/steps+_Dt.w+(preview?0:0.3819660));
+		if(!preview) o.data.x += 8;
+		return o;
+	}
+	ENDCG
+
 	SubShader
 	{
 		Tags
 		{
-			"RenderType"="Opaque"
+			"RenderType"="Transparent"
 			"Queue"="Overlay"
+			"IgnoreProjector"="True"
 		}
-		LOD 100
 
+		ZWrite Off
+		ZTest LEqual
+		Offset -1,-1
+		Cull Back
+
+		// The canvas is never read here: that is what lets it live without MSAA
 		Pass
 		{
-			ZWrite On
-			ZTest On
-			Blend One Zero
+			Name "Paint"
+			Blend SrcAlpha OneMinusSrcAlpha, Zero One
 
 			CGPROGRAM
 			#pragma vertex vert
 			#pragma fragment frag
-			#include "UnityCG.cginc"
+			#pragma multi_compile _ UNITY_SINGLE_PASS_STEREO STEREO_INSTANCING_ON STEREO_MULTIVIEW_ON
 
-			Texture2D _MainTex;
-			float4 _Pos[8];
-			float4 _Rot[8];
-			fixed4 _Col[8];
-			float4 _Grain1;
-			float4 _Grain2;
-			float _Dist[8];
-			sampler2D  _TrafTex0;
-			sampler2D  _TrafTex1;
-			sampler2D  _TrafTex2;
-			sampler2D  _TrafTex3;
-			sampler2D  _TrafTex4;
-			sampler2D  _TrafTex5;
-			sampler2D  _TrafTex6;
-			sampler2D  _TrafTex7;
-			int _CurrentR;
-			int _CurrentL;
-
-			struct appdata
+			v2f vert(appdata v)
 			{
-				float4 vertex : POSITION;
-				float4 color : COLOR;
-			};
-
-			struct v2f
-			{
-				float4 pos : SV_POSITION;
-				noperspective float3 dif1 : TEXCOORD0;
-				noperspective float3 dif2 : TEXCOORD1;
-				noperspective float3 dif3 : TEXCOORD2;
-				noperspective float3 dif4 : TEXCOORD3;
-				noperspective float3 dif5 : TEXCOORD4;
-				noperspective float3 dif6 : TEXCOORD5;
-				noperspective float3 dif7 : TEXCOORD6;
-				noperspective float3 dif8 : TEXCOORD7;
-			};
-
-			v2f vert (appdata v)
-			{
-				v2f o =(v2f)0;
-
-				//current spray data
-				int id = round(v.color.r*255);
-				float3 pos = _Pos[id].xyz;
-				float2 rot = _Rot[id].xy;
-				float dist = _Dist[id];
-
-				float3 ver = v.vertex.xyz/2.08*(dist+0.05);	
-
-				//exceptions
-				if((_CurrentR!=id && _CurrentL!=id && _Col[id].a == 0) || pos.z>0 || pos.z<-length(ver))
-				{
-					v.vertex.xyz = 0;
-					o.pos = UnityObjectToClipPos(v.vertex);
-					return o;
-				}
-
-				//rotation x
-				float a=atan2(ver.y,ver.z) - rot.x;
-				float l=length(ver.yz);
-				ver.yz = float2(sin(a),cos(a))*l;
-
-				//rotation y
-				a=atan2(ver.x,ver.z) + rot.y;
-				l=length(ver.xz);
-				ver.xz = float2(sin(a),cos(a))*l;
-
-				//position
-				ver+=pos.xyz;
-				
-				//vertex is out of canvas
-				bool b=ver.z>0;
-
-				if(b)
-				{
-					ver = pos.xyz + (ver-pos.xyz)/(ver.z-pos.z)*(-pos.z);
-				}
-				else
-				{
-					float3 offset = ver-pos.xyz;
-					l=length(offset);
-					offset.z = cos(asin(-pos.z/l))*l;
-					offset.xy = offset.xy/length(offset.xy)*offset.z;
-					ver = pos.xyz + offset;
-				}
-				ver.z=0;
-				v.vertex.xyz = ver;
-
-				o.pos = UnityObjectToClipPos(v.vertex);
-
-				float3 worldPos = v.vertex.xyz;
-				float3 difs[8];
-				float d;
-				float3 dif;
-
-				for (int i = 0; i<8; i++)
-				{
-					dif = worldPos - _Pos[i].xyz;
-
-					//y
-					d = length(dif.xz);
-					a = atan2(dif.x, dif.z) - _Rot[i].y;
-					dif.xz = float2(sin(a), cos(a)) * d;
-
-					//x
-					d = length(dif.yz);
-					a = atan2(dif.y, dif.z) + _Rot[i].x;
-					dif.yz = float2(sin(a), cos(a)) * d;
-					dif.z -= 0.07;
-					dif.z/=4;
-					//z
-					d = length(dif.xy);
-					a = atan2(dif.x, dif.y) + _Rot[i].z;
-					dif.xy = float2(sin(a), cos(a)) * d;
-
-					dif*=2;
-
-					difs[i] = dif;
-				}
-				
-				o.dif1 = difs[0]/_Dist[0];
-				o.dif2 = difs[1]/_Dist[1];
-				o.dif3 = difs[2]/_Dist[2];
-				o.dif4 = difs[3]/_Dist[3];
-				o.dif5 = difs[4]/_Dist[4];
-				o.dif6 = difs[5]/_Dist[5];
-				o.dif7 = difs[6]/_Dist[6];
-				o.dif8 = difs[7]/_Dist[7];
-
-				return o;
+				return Zone(v,false);
 			}
-
 
 			float Rand(int2 p)
 			{
-				uint n = asuint(p.x) * 1973u + asuint(p.y) * 9277u + 26699u;
-				n = (n << 13u) ^ n;
-				return (float)((n * (n * n * 15731u + 789221u) + 1376312589u) & 0x7fffffffu) / 2147483648.0;
+				uint n = asuint(p.x)*1973u+asuint(p.y)*9277u+26699u;
+				n = (n<<13u)^n;
+				return (float)((n*(n*n*15731u+789221u)+1376312589u)&0x7fffffffu)/2147483648.0;
 			}
 
-
-			float2 Spray(float3 dif,float2 rand,float power,float type,sampler2D trafTex,bool current)
+			// Snaps a point to the center of its grain
+			float3 Snap(float3 dif,float2 rand,float s)
 			{
-				float s,d,l,traf;
-				float2 r,result=0;
+				dif *= s;
+				dif.xy -= (dif.xy+2048+rand)%1-0.5;
+				dif.z -= (dif.z+Rand(dif.xy+rand.yx*100))%1-0.5;
+				return dif/s;
+			}
 
-				if(type==0 || current)
-				{
-					if(dif.z > 0 && dif.z+0.05 > abs(dif.x) && dif.z+0.05 > abs(dif.y))
-					{
-						r = dif.xy/dif.z;
-						d = dot(r,r);
-						if(d < 1)
-						{
-							dif.xy *= 0.5;
-							l = dot(dif,dif);
-							if(l < 1)
-							{
-								traf = tex2D(trafTex,dif.xy/dif.z+0.5).a;
-								if(traf<1)
-								{
-									result.x = pow((1-l) * (1-d),4) * (1-traf);
-									if(current && result.x>0.001) result.y = 1;
-									if(type!=0) result.x = 0;
-									result.x*=power;
-								}
-							}
-							dif.xy*=2;
-						}
-					}
-				}
+			float Spray(v2f i)
+			{
+				float3 dif = i.dif;
+				uint id = i.data.x+0.01;
+				float type = i.data.y;
+				float2 rand = i.data.zw;
+				float power = i.color.a;
 
-				float3 difOrig = dif;
+				if(type==0) return Density(dif,i.stencil,id)*power;
+
 				if(type>0)
 				{
-					s = 40/type;
-					dif*=s;
-					dif.xy-=(dif.xy+2048+rand)%1-0.5;
-					dif.z-=(dif.z+Rand(dif.xy+rand.yx*100))%1-0.5;
-					dif/=s;
-					if(dif.z > 0 && dif.z+0.05 > abs(dif.x) && dif.z+0.05 > abs(dif.y))
-					{
-						r = dif.xy/dif.z;
-						d = dot(r,r);
-						if(d < 1)
-						{
-							dif.xy *= 0.5;
-							l = dot(dif,dif);
-							if(l < 1)
-							{
-								traf = tex2D(trafTex,dif.xy/dif.z+0.5).a;
-								if(traf<1)
-								{
-									dif.xy *= 2;
-									r.x=dot((dif-difOrig)*s*2,(dif-difOrig)*s*2);
-									result.x = r.x<1;
-									result.x*=(pow((1-l) * (1-d),4) * (1-traf)*power>Rand(dif.xy*dif.z*100))*(1-r.x);
-								}
-							}
-						}
-					}
-				}
-				else if(type<0)
-				{
-					s = -10/type;
-					dif*=s;
-					dif.xy-=(dif.xy+2048+rand)%1-0.5;
-					dif.z-=(dif.z+Rand(dif.xy+rand.yx*100))%1-0.5;
-					dif/=s;
-					if(dif.z > 0 && dif.z+0.05 > abs(dif.x) && dif.z+0.05 > abs(dif.y))
-					{
-						r = dif.xy/dif.z;
-						d = dot(r,r);
-						if(d < 1)
-						{
-							dif.xy *= 0.5;
-							l = dot(dif,dif);
-							if(l < 1)
-							{
-								traf = tex2D(trafTex,dif.xy/dif.z+0.5).a;
-								if(traf<1)
-								{
-									dif.xy *= 2;
-									difOrig+=(difOrig<=dif?0.5:-0.5)/s;
-									difOrig = (dif-difOrig)*s*2;
-									difOrig*=difOrig;
-									difOrig*=difOrig;
-									r.x = (difOrig.x+difOrig.y+difOrig.z);
-									result.x = r.x>2;
-									result.x*=(pow((1-l) * (1-d),4) * (1-traf)*power*(2-dif.z)>Rand(dif.xy*dif.z*100))*min((r.x-2)*3,1);
-								}
-							}
-						}
-					}
+					float s = 40/type;
+					float3 grain = Snap(dif,rand,s);
+					float3 r = (grain-dif)*s*2;
+					float d = dot(r,r);
+					if(d>=1) return 0;
+					return (Density(grain,i.stencil,id)*power>Rand(grain.xy*grain.z*100))*(1-d);
 				}
 
-				return min(result,1);
+				float s = -10/type;
+				float3 grain = Snap(dif,rand,s);
+				float3 r = dif+(dif<=grain?0.5:-0.5)/s;
+				r = (grain-r)*s*2;
+				r *= r;
+				r *= r;
+				float star = r.x+r.y+r.z;
+				if(star<=2) return 0;
+				return (Density(grain,i.stencil,id)*power*(2-grain.z)>Rand(grain.xy*grain.z*100))*min((star-2)*3,1);
 			}
 
-
-			fixed4 frag (v2f i) : SV_Target
+			float4 frag(v2f i) : SV_Target
 			{
-				uint width, height;
-				_MainTex.GetDimensions(width, height);
-				float2 uv = i.pos.xy / _ScreenParams.xy;
-				int2 pixelCoord = int2(uv.x * width, uv.y * height);
-				float4 col = _MainTex.Load(int3(pixelCoord, 0));
-				col.a=0;
-				float old = col;
-				
-				_Col[0].rgb*=_Col[0].rgb;
-				float2 sp = Spray
-				(
-					i.dif1,
-					float2(_Pos[0].w,_Rot[0].w),
-					_Col[0].a*1.5,
-					_Grain1.x,
-					_TrafTex0,
-					_CurrentR==0||_CurrentL==0
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[0].xyz*_Col[0].xyz*sp.x;
-				col.a=sp.y;
-				
-				_Col[1].rgb*=_Col[1].rgb;
-				sp = Spray
-				(
-					i.dif2,
-					float2(_Pos[1].w,_Rot[1].w),
-					_Col[1].a*1.5,
-					_Grain1.y,
-					_TrafTex1,
-					_CurrentR==1||_CurrentL==1
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[1].xyz*_Col[1].xyz*sp.x;
-				col.a+=sp.y;
+				float s = Spray(i);
+				if(s<=0) discard;
+				if(i.data.y==0)
+				{
+					// the result does not depend on the number of steps
+					s = 1-exp(-s);
+					// The gradient stays solid, the noise only makes this step a bit stronger or weaker,
+					// just enough to hide the rounding of a 16 bit canvas
+					float noise = frac(_NoiseTex.Load(int3(uint2(i.pos.xy)%128,0)).r+i.data.w);
+					s = saturate(s+(noise*2-1)*min(s,_Noise/256));
+				}
+				else s = min(s,1);
+				float3 c = i.color.rgb*i.color.rgb;
+				return float4(c*c,s);
+			}
+			ENDCG
+		}
 
-				_Col[2].rgb*=_Col[2].rgb;
-				sp = Spray
-				(
-					i.dif3,
-					float2(_Pos[2].w,_Rot[2].w),
-					_Col[2].a*1.5,
-					_Grain1.z,
-					_TrafTex2,
-					_CurrentR==2||_CurrentL==2
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[2].xyz*_Col[2].xyz*sp.x;
-				col.a+=sp.y;
+		// Neon colors are above 1 and a float canvas does not clamp them by itself
+		Pass
+		{
+			Name "Clamp neon"
+			BlendOp Min
+			Blend One One
 
-				_Col[3].rgb*=_Col[3].rgb;
-				sp = Spray
-				(
-					i.dif4,
-					float2(_Pos[3].w,_Rot[3].w),
-					_Col[3].a*1.5,
-					_Grain1.w,
-					_TrafTex3,
-					_CurrentR==3||_CurrentL==3
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[3].xyz*_Col[3].xyz*sp.x;
-				col.a+=sp.y;
+			CGPROGRAM
+			#pragma vertex vert
+			#pragma fragment frag
+			#pragma multi_compile _ UNITY_SINGLE_PASS_STEREO STEREO_INSTANCING_ON STEREO_MULTIVIEW_ON
 
-				_Col[4].rgb*=_Col[4].rgb;
-				sp = Spray
-				(
-					i.dif5,
-					float2(_Pos[4].w,_Rot[4].w),
-					_Col[4].a*1.5,
-					_Grain2.x,
-					_TrafTex4,
-					_CurrentR==4||_CurrentL==4
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[4].xyz*_Col[4].xyz*sp.x;
-				col.a+=sp.y;
+			v2f vert(appdata v)
+			{
+				return Zone(v,true);
+			}
 
-				_Col[5].rgb*=_Col[5].rgb;
-				sp = Spray
-				(
-					i.dif6,
-					float2(_Pos[5].w,_Rot[5].w),
-					_Col[5].a*1.5,
-					_Grain2.y,
-					_TrafTex5,
-					_CurrentR==5||_CurrentL==5
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[5].xyz*_Col[5].xyz*sp.x;
-				col.a+=sp.y;
-
-				_Col[6].rgb*=_Col[6].rgb;
-				sp = Spray
-				(
-					i.dif7,
-					float2(_Pos[6].w,_Rot[6].w),
-					_Col[6].a*1.5,
-					_Grain2.z,
-					_TrafTex6,
-					_CurrentR==6||_CurrentL==6
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[6].xyz*_Col[6].xyz*sp.x;
-				col.a+=sp.y;
-
-				_Col[7].rgb*=_Col[7].rgb;
-				sp = Spray
-				(
-					i.dif8,
-					float2(_Pos[7].w,_Rot[7].w),
-					_Col[7].a*1.5,
-					_Grain2.w,
-					_TrafTex7,
-					_CurrentR==7||_CurrentL==7
-				);
-				col.xyz*=1-sp.x;
-				col.xyz+=_Col[7].xyz*_Col[7].xyz*sp.x;
-				col.a+=sp.y;
-
-				if(all(col == old)) clip(-1);
-
-				return min(col,0.999);
+			float4 frag(v2f i) : SV_Target
+			{
+				return 0.999;
 			}
 			ENDCG
 		}

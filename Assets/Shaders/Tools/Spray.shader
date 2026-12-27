@@ -8,6 +8,8 @@ Shader "Custom/FakeMetal_Unlit"
         _Metallic ("Metallic", Range(0,1)) = 1
         _Roughness ("Roughness", Range(0,1)) = 0.2
         _Cube ("Reflection Cubemap", CUBE) = "" {}
+        _Canvas ("Canvas copy", 2D) = "white" {}
+        _Mirror ("Canvas reflection", Range(0,1)) = 0.5
     }
 
     SubShader
@@ -23,6 +25,7 @@ Shader "Custom/FakeMetal_Unlit"
             #pragma multi_compile _ UNITY_SINGLE_PASS_STEREO
 
             #include "UnityCG.cginc"
+            #include "CanvasMirror.cginc"
 
             struct appdata
             {
@@ -88,7 +91,9 @@ Shader "Custom/FakeMetal_Unlit"
                 if (i.color.r > 0.5) albedo = _Color.rgb;
                 else if (i.color.g > 0.5) albedo = 0.3;
 
-                float3 result = lerp(min(albedo,1), env, (_Metallic*2+min(1,albedo))/3);
+                float3 k = (_Metallic*2+min(1,albedo))/3;
+                MirrorCanvas(i.worldPos, R, env, k);
+                float3 result = lerp(min(albedo,1), env, k);
 
                 return float4(result, 1);
             }

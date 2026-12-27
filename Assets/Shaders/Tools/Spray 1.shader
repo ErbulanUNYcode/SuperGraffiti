@@ -5,6 +5,8 @@ Shader "Custom/FakeMetal_Unlit"
         _MainTex ("Texture", 2D) = "white" {}
         _Metallic ("Metallic", Range(0,1)) = 1
         _Cube ("Reflection Cubemap", CUBE) = "" {}
+        _Canvas ("Canvas copy", 2D) = "white" {}
+        _Mirror ("Canvas reflection", Range(0,1)) = 0.5
     }
 
     SubShader
@@ -18,6 +20,7 @@ Shader "Custom/FakeMetal_Unlit"
             #pragma fragment frag
 
             #include "UnityCG.cginc"
+            #include "CanvasMirror.cginc"
 
             struct appdata
             {
@@ -70,7 +73,9 @@ Shader "Custom/FakeMetal_Unlit"
                 float3 albedo = tex2D(_MainTex, i.uv).rgb;
                 float3 env = texCUBElod(_Cube, float4(R, 0)).rgb;
 
-                float3 result = lerp(albedo, env, saturate((_Metallic * 2 + albedo) / 3));
+                float3 k = saturate((_Metallic * 2 + albedo) / 3);
+                MirrorCanvas(i.worldPos, R, env, k);
+                float3 result = lerp(albedo, env, k);
 
                 return float4(result, 1);
             }

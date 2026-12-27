@@ -3,6 +3,7 @@ Shader "Unlit/View"
 	Properties
 	{
 		_MainTex ("Texture", 2D) = "white" {}
+		_MarkTex ("Mark", 2D) = "black" {}
 	}
 
 	SubShader
@@ -34,6 +35,8 @@ Shader "Unlit/View"
 			};
 
 			sampler2D _MainTex;
+			sampler2D _MarkTex;
+			float4 _MarkTex_TexelSize;
 
 			v2f vert (appdata v)
 			{
@@ -47,16 +50,16 @@ Shader "Unlit/View"
 			{
 				float2 uv = i.uv;
 				fixed4 col = tex2D(_MainTex, uv);
-				float2 ofs = float2(9,16)/100000;
+				float2 ofs = _MarkTex_TexelSize.xy*0.69;
 				float2 op=0;
 				uv.x+=ofs.x;
-				op.x=tex2D(_MainTex, uv).a;
+				op.x=tex2D(_MarkTex, uv).r;
 				uv.x-=ofs.x*2;
-				op.x-=tex2D(_MainTex, uv).a;
+				op.x-=tex2D(_MarkTex, uv).r;
 				uv+=ofs;
-				op.y=tex2D(_MainTex, uv).a;
+				op.y=tex2D(_MarkTex, uv).r;
 				uv.y-=ofs.y*2;
-				op.y-=tex2D(_MainTex, uv).a;
+				op.y-=tex2D(_MarkTex, uv).r;
 				float mg = op.x*op.x + op.y*op.y;
 				if(mg>0)
 				{

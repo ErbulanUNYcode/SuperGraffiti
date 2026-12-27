@@ -28,8 +28,13 @@ public class Spray : UdonSharpBehaviour
 	[SerializeField] private Transform sprayHead;
 	[UdonSynced] private float size = 0.1f;
 
-	public Vector3 pos => trafaretCam.transform.position + Vector3.down * 20 - trafaretCam.transform.forward * 0.07f;
-	public Vector3 rot => trafaretCam.eulerAngles / 180 * 3.14159265358979f;
+	// the pose of the paint cone in the space of the canvas
+	[System.NonSerialized] public Vector3 conePos;
+	[System.NonSerialized] public Vector3 coneRot;
+	// the stencil camera: euler angles and a half of the view, in radians
+	[System.NonSerialized] public Vector4 shot;
+	private Camera stencilCamera;
+	private Vector3 lastHit;
 	public Color col => color;
 	public float dist => pickup.transform.localScale.x * 15;
 	public float gr => grainMode;
@@ -43,6 +48,8 @@ public class Spray : UdonSharpBehaviour
 	private void Start()
 	{
 		color = sprayMaterial.GetColor("_Color");
+		stencilCamera = trafaretCam.GetComponent<Camera>();
+		conePos = trafaretCam.position + Vector3.down * 20;
 		localPlayer = Networking.LocalPlayer;
 		if (!localPlayer.IsUserInVR()) pickup.enabled = false;
 	}
@@ -67,11 +74,33 @@ public class Spray : UdonSharpBehaviour
 		var poss = pickup.transform.position + scale * (pickup.transform.rotation * Vector3.forward) * 0.2f + scale * (pickup.transform.rotation * Vector3.up) * 2.06f;
 		if (color.a == 0 && currentRuler != null) currentRuler.SetPosition(poss);
 
-		trafaretCam.position = currentRuler != null ? currentRuler.GetPosition(poss) : poss;
-		sprayHead.position = trafaretCam.position;
-		var rot = pickup.transform.eulerAngles;
-		rot.z = Random.Range(0, 360);
-		trafaretCam.eulerAngles = rot;
+		var head = currentRuler != null ? currentRuler.GetPosition(poss) : poss;
+		sprayHead.position = head;
+		var forward = pickup.transform.forward;
+		conePos = head + Vector3.down * 20 - forward * 0.07f;
+		coneRot = pickup.transform.eulerAngles * Mathf.Deg2Rad;
+
+		// The stencil camera covers the whole stroke of the frame: it looks between the last hit on the wall
+		// and the current one, its view is the cone of the spray (28 degrees) plus the angle of the stroke.
+		// The stroke lies on the diagonal of the frame, so the view can be narrower
+		var look = forward;
+		var up = Vector3.up;
+		float view = 28;
+		if (forward.z > 0.05f)
+		{
+			var toLast = (lastHit - head).normalized;
+			view = Mathf.Min(28 + Vector3.Angle(toLast, forward) * 0.8f, 140);
+			look = (toLast + forward).normalized;
+			up = (forward - toLast).normalized;
+			up += Vector3.Cross(look, up);
+			lastHit = head - forward * (head.z / forward.z);
+		}
+		trafaretCam.SetPositionAndRotation(head, Quaternion.LookRotation(look, up));
+		stencilCamera.fieldOfView = view;
+		// the reach of the paint
+		stencilCamera.farClipPlane = scale * 30 + 0.1f;
+		shot = trafaretCam.eulerAngles * Mathf.Deg2Rad;
+		shot.w = view * 0.5f * Mathf.Deg2Rad;
 		pickup.AutoHold = Networking.LocalPlayer.IsUserInVR() ? VRC_Pickup.AutoHoldMode.No : VRC_Pickup.AutoHoldMode.Yes;
 
 		if (localPlayer != pickup.currentPlayer)
