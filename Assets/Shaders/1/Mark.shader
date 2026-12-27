@@ -65,7 +65,8 @@ Shader "Graffiti/Mark"
 
 			int _CurrentR;
 			int _CurrentL;
-			float4 _Shot[8];
+			float4 _ShotPos[8];
+			float4 _ShotRot[8];
 
 			struct v2f
 			{
@@ -83,7 +84,7 @@ Shader "Graffiti/Mark"
 				if((id!=_CurrentR && id!=_CurrentL) || !ProjectZone(ver,_Pos[id].xyz,_Rot[id].xy,_Dist[id])) ver = 0;
 				o.pos = UnityObjectToClipPos(float4(ver,1));
 				o.dif = ToCone(ver,_Pos[id].xyz,_Rot[id].xyz,_Dist[id]);
-				o.stencil = ToShot(ver,_Pos[id].xyz,_Rot[id].xy,_Shot[id]);
+				o.stencil = ToShot(ver,_ShotPos[id].xyz,_ShotRot[id]);
 				o.id = id;
 				return o;
 			}

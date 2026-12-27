@@ -56,7 +56,7 @@ public static class GraffitiPassesSetup
 		Debug.Log("Graffiti passes: ready");
 	}
 
-	private const int maxSteps = 8;
+	private const int maxSteps = 24;
 
 	[MenuItem("Tools/Graffiti/Setup smooth strokes")]
 	private static void SetupStrokes()

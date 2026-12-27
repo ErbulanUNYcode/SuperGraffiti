@@ -68,12 +68,10 @@ float3 ToCone(float3 p,float3 pos,float3 rot,float dist)
 }
 
 // Canvas point in the space of the stencil camera, xy/z+0.5 is its place in the texture.
-// The camera stands in the nozzle, but has its own rotation and view: shot is the euler angles and a half of the view
-float3 ToShot(float3 p,float3 pos,float2 rot,float4 shot)
+// shot is the euler angles of the camera and a half of its view
+float3 ToShot(float3 p,float3 cameraPos,float4 shot)
 {
-	float2 s,c;
-	sincos(rot,s,c);
-	float3 dif = p-pos-float3(c.x*s.y,-s.x,c.x*c.y)*0.07;
+	float3 dif = p-cameraPos;
 	dif.xz = Turn(dif.xz,-shot.y);
 	dif.yz = Turn(dif.yz,shot.x);
 	dif.xy = Turn(dif.xy,shot.z)*0.5/tan(shot.w);

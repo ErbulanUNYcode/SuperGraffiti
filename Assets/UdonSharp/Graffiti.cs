@@ -1,7 +1,6 @@
 ﻿using UdonSharp;
 using UnityEngine;
 using VRC.SDK3.Rendering;
-using VRC.SDKBase;
 
 [UdonBehaviourSyncMode(BehaviourSyncMode.None)]
 
@@ -14,17 +13,23 @@ public class Graffiti : UdonSharpBehaviour
 	[SerializeField] private Material skyMaterial;
 	[SerializeField] private Spray[] sprays;
 	[SerializeField] private ReadRenderTexture RTSync;
-	// the last four poses of every spray, 3 is the current frame
-	private Vector4[] p0, p1, p2, p3;
-	private Vector4[] r0, r1, r2, r3;
-	private Color[] c2, c3;
-	// the stencil cameras of the poses 2 and 3
-	private Vector4[] s2, s3;
-	private Vector4 durations = Vector4.one;
-	private bool painted;
-	// what the stencil cameras see, and a copy of it for the canvas, one slice per spray
-	private Texture[] shots;
-	private RenderTexture lastShots;
+	// The workers: every frame the sprays bring up to 8 pieces of strokes for the canvas and 8 for the preview
+	// on the wall. The names of these arrays in the shader, what is in them is in Spray.Order
+	private string[] orderNames = new string[] { "_P0", "_P1", "_P2", "_P3", "_R0", "_R1", "_R2", "_R3", "_C", "_ShotPos", "_ShotRot" };
+	private Vector4[][] canvas;
+	private Vector4[][] preview;
+	[System.NonSerialized] public int canvasCount;
+	[System.NonSerialized] public int previewCount;
+	private int lastCanvasCount;
+	private int lastPreviewCount;
+	private int first;
+	private MaterialPropertyBlock previewBlock;
+
+	// the poses of the sprays now and in the last frame
+	private Vector4[] positions, lastPositions;
+	private Vector4[] rotations, lastRotations;
+	private Vector4[] shotPositions, shotRotations;
+	private Color[] colors;
 	private float[] dists;
 
 
@@ -45,24 +50,36 @@ public class Graffiti : UdonSharpBehaviour
 		var layers = cam.CullingMask;
 		layers.value &= ~(1 << 25);
 		cam.CullingMask = layers;
-		p0 = new Vector4[sprays.Length];
-		p1 = new Vector4[sprays.Length];
-		p2 = new Vector4[sprays.Length];
-		p3 = new Vector4[sprays.Length];
-		r0 = new Vector4[sprays.Length];
-		r1 = new Vector4[sprays.Length];
-		r2 = new Vector4[sprays.Length];
-		r3 = new Vector4[sprays.Length];
-		c2 = new Color[sprays.Length];
-		c3 = new Color[sprays.Length];
-		s2 = new Vector4[sprays.Length];
-		s3 = new Vector4[sprays.Length];
-		dists = new float[sprays.Length];
+		int count = sprays.Length;
+		positions = new Vector4[count];
+		lastPositions = new Vector4[count];
+		rotations = new Vector4[count];
+		lastRotations = new Vector4[count];
+		shotPositions = new Vector4[count];
+		shotRotations = new Vector4[count];
+		colors = new Color[count];
+		dists = new float[count];
 
-		shots = new Texture[sprays.Length];
-		for (int i = 0; i < sprays.Length; i++)
-			shots[i] = material.GetTexture("_TrafTex" + i);
-		lastShots = (RenderTexture)material.GetTexture("_TrafPrev");
+		canvas = new Vector4[orderNames.Length][];
+		preview = new Vector4[orderNames.Length][];
+		for (int i = 0; i < orderNames.Length; i++)
+		{
+			canvas[i] = new Vector4[8];
+			preview[i] = new Vector4[8];
+		}
+		previewBlock = new MaterialPropertyBlock();
+
+		var lastStencils = (RenderTexture)material.GetTexture("_TrafPrev");
+		for (int i = 0; i < count; i++)
+		{
+			var s = sprays[i];
+			s.index = i;
+			s.system = this;
+			s.canvas = canvas;
+			s.preview = preview;
+			s.stencil = material.GetTexture("_TrafTex" + i);
+			s.lastStencils = lastStencils;
+		}
 
 		skip = new Vector4[sprays.Length];
 
@@ -90,56 +107,37 @@ public class Graffiti : UdonSharpBehaviour
 		int currentRight = -1;
 		int currentLeft = -1;
 
-		// the oldest arrays are reused for the new frame
-		var oldest = p0;
-		p0 = p1;
-		p1 = p2;
-		p2 = p3;
-		p3 = oldest;
-		oldest = r0;
-		r0 = r1;
-		r1 = r2;
-		r2 = r3;
-		r3 = oldest;
-		var oldestColors = c2;
-		c2 = c3;
-		c3 = oldestColors;
-		oldest = s2;
-		s2 = s3;
-		s3 = oldest;
-		durations.x = durations.y;
-		durations.y = durations.z;
-		durations.z = Mathf.Max(Time.deltaTime, 0.001f);
-		// golden ratio: the noise of every frame fills the gaps of the previous ones
-		durations.w = Mathf.Repeat(durations.w + 0.618034f, 1);
+		var swap = lastPositions;
+		lastPositions = positions;
+		positions = swap;
+		swap = lastRotations;
+		lastRotations = rotations;
+		rotations = swap;
 
 		// marks of the last frame have to be erased, even if nothing is held anymore
 		bool erase = lastRight != -1 || lastLeft != -1;
 		if (erase)
 		{
-			markMaterial.SetVectorArray("_PrevPos", p2);
-			markMaterial.SetVectorArray("_PrevRot", r2);
+			markMaterial.SetVectorArray("_PrevPos", lastPositions);
+			markMaterial.SetVectorArray("_PrevRot", lastRotations);
 			markMaterial.SetFloatArray("_PrevDist", dists);
 		}
-		skyMaterial.SetVectorArray("_RotPrev", r2);
+		skyMaterial.SetVectorArray("_RotPrev", lastRotations);
 
-		bool paint = false;
+		canvasCount = 0;
+		previewCount = 0;
+		first++;
 		for (int i = 0; i < sprays.Length; i++)
 		{
+			// everybody is the first in turn
+			sprays[(i + first) % sprays.Length].Draw();
+
 			var s = sprays[i];
-			p3[i] = s.conePos;
-			r3[i] = s.coneRot;
-			s3[i] = s.shot;
-			c3[i] = s.col;
-			if (c3[i].a > 0)
-			{
-				paint = true;
-				// the seed of the old grains
-				p3[i].w = Random.value;
-				r3[i].w = Random.value;
-			}
-			// the cameras render after LateUpdate, so the shot of the last frame is still there
-			if (c2[i].a > 0) VRCGraphics.Blit(shots[i], lastShots, 0, i);
+			positions[i] = s.conePos;
+			rotations[i] = s.coneRot;
+			colors[i] = s.paint;
+			shotPositions[i] = s.shotPos;
+			shotRotations[i] = s.shotRot;
 			dists[i] = s.dist;
 			if (s.isCurrentRight) currentRight = i;
 			if (s.isCurrentLeft) currentLeft = i;
@@ -150,8 +148,8 @@ public class Graffiti : UdonSharpBehaviour
 			grainChanger.SetActive(false);
 		}
 
-		skyMaterial.SetVectorArray("_Rot", r3);
-		skyMaterial.SetColorArray("_Col", c3);
+		skyMaterial.SetVectorArray("_Rot", rotations);
+		skyMaterial.SetColorArray("_Col", colors);
 
 		bool mark = currentRight != -1 || currentLeft != -1;
 		markCamera.enabled = mark || erase;
@@ -161,36 +159,33 @@ public class Graffiti : UdonSharpBehaviour
 			markMaterial.SetInt("_PrevL", lastLeft);
 			markMaterial.SetInt("_CurrentR", currentRight);
 			markMaterial.SetInt("_CurrentL", currentLeft);
-			markMaterial.SetVectorArray("_Pos", p3);
-			markMaterial.SetVectorArray("_Rot", r3);
-			markMaterial.SetVectorArray("_Shot", s3);
+			markMaterial.SetVectorArray("_Pos", positions);
+			markMaterial.SetVectorArray("_Rot", rotations);
+			markMaterial.SetVectorArray("_ShotPos", shotPositions);
+			markMaterial.SetVectorArray("_ShotRot", shotRotations);
 			markMaterial.SetFloatArray("_Dist", dists);
 		}
 		lastRight = currentRight;
 		lastLeft = currentLeft;
 
-		// the canvas is one frame behind, the preview covers the last segment on the wall
-		previewRenderer.enabled = paint;
-		paintCamera.enabled = painted;
-		bool draw = paint || painted;
-		painted = paint;
-		if (!draw) return;
+		paintCamera.enabled = canvasCount > 0;
+		// an order must be painted only once, even if the camera renders one more time:
+		// after its frame the slot is cleared
+		if (canvasCount > 0 || lastCanvasCount > 0)
+		{
+			for (int i = canvasCount; i < lastCanvasCount; i++) canvas[8][i] = Vector4.zero;
+			lastCanvasCount = canvasCount;
+			if (canvasCount == 0) material.SetVectorArray("_C", canvas[8]);
+			else for (int i = 0; i < orderNames.Length; i++) material.SetVectorArray(orderNames[i], canvas[i]);
+		}
 
-		material.SetVectorArray("_P0", p0);
-		material.SetVectorArray("_P1", p1);
-		material.SetVectorArray("_P2", p2);
-		material.SetVectorArray("_P3", p3);
-		material.SetVectorArray("_R0", r0);
-		material.SetVectorArray("_R1", r1);
-		material.SetVectorArray("_R2", r2);
-		material.SetVectorArray("_R3", r3);
-		material.SetVectorArray("_S2", s2);
-		material.SetVectorArray("_S3", s3);
-		material.SetColorArray("_C2", c2);
-		material.SetColorArray("_C3", c3);
-		material.SetVector("_Dt", durations);
-		material.SetFloatArray("_Dist", dists);
-		material.SetVector("_Grain1", new Vector4(sprays[0].gr, sprays[1].gr, sprays[2].gr, sprays[3].gr) * 2);
-		material.SetVector("_Grain2", new Vector4(sprays[4].gr, sprays[5].gr, sprays[6].gr, sprays[7].gr) * 2);
+		previewRenderer.enabled = previewCount > 0;
+		if (previewCount > 0)
+		{
+			for (int i = previewCount; i < lastPreviewCount; i++) preview[8][i] = Vector4.zero;
+			lastPreviewCount = previewCount;
+			for (int i = 0; i < orderNames.Length; i++) previewBlock.SetVectorArray(orderNames[i], preview[i]);
+			previewRenderer.SetPropertyBlock(previewBlock);
+		}
 	}
 }

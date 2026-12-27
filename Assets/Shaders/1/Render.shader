@@ -2,7 +2,8 @@ Shader "Graffiti/Render"
 {
 	Properties
 	{
-		_Steps ("Max steps per frame", Range(1, 8)) = 8
+		_Steps ("Max steps per piece", Range(1, 24)) = 24
+		_Flow ("Paint per tick", Float) = 4.5
 		_Gap ("Distance between steps, in spot radii", Range(0.1, 1)) = 0.35
 		_Noise ("Noise over the gradient", Range(0, 1)) = 1
 		_NoiseTex ("Blue noise 128x128", 2D) = "gray" {}
@@ -22,24 +23,24 @@ Shader "Graffiti/Render"
 	#define STENCIL_HISTORY
 	#include "SprayZone.cginc"
 
-	// The last four poses, 3 is the current frame. w is a random seed
+	// Every slot is a piece of some stroke, from the point 1 to the point 2. 0 and 3 are their neighbours.
+	// w of the points is the trigger
 	float4 _P0[8];
 	float4 _P1[8];
 	float4 _P2[8];
 	float4 _P3[8];
+	// xy are the angles, z are the durations of 0-1, 1-2, 2-3 in ticks, 0 if there is no such neighbour,
+	// w are the reach of the spray, the grain, the tick and the stencil shot
 	float4 _R0[8];
 	float4 _R1[8];
 	float4 _R2[8];
 	float4 _R3[8];
-	// the stencil cameras of the poses 2 and 3
-	float4 _S2[8];
-	float4 _S3[8];
-	float4 _C2[8];
-	float4 _C3[8];
-	// durations of the segments 0-1, 1-2, 2-3, w is the noise phase of the frame
-	float4 _Dt;
-	float4 _Grain1;
-	float4 _Grain2;
+	// w is the part of the piece that is painted
+	float4 _C[8];
+	// the camera of the stencil shot
+	float4 _ShotPos[8];
+	float4 _ShotRot[8];
+	float _Flow;
 	float _Steps;
 	float _Gap;
 	float _Noise;
@@ -52,13 +53,9 @@ Shader "Graffiti/Render"
 		float3 stencil : TEXCOORD1;
 		nointerpolation float4 color : TEXCOORD2;
 		nointerpolation float4 data : TEXCOORD3;// id, grain, random
+		float2 texel : TEXCOORD4;// pixel of the canvas
 		UNITY_VERTEX_OUTPUT_STEREO
 	};
-
-	float Grain(uint id)
-	{
-		return id<4?_Grain1[id]:_Grain2[id-4];
-	}
 
 	// The same mesh is drawn on the canvas and, 20 meters above it, on the visible wall
 	bool IsPreview()
@@ -71,38 +68,23 @@ Shader "Graffiti/Render"
 		return m*min(1,3*length(d)/max(length(m),1e-6));
 	}
 
-	// Velocity at b, one sided if the other side is a jump
-	float3 Velocity(float3 a,float3 b,float3 c,float ab,float bc,float jump)
+	// From p1 to p2, the durations are in time. Catmull-Rom between the neighbours, a parabola at the ends
+	float3 Curve(float3 p0,float3 p1,float3 p2,float3 p3,float3 time,float t,float jump)
 	{
-		float3 v1 = (b-a)/ab;
-		float3 v2 = (c-b)/bc;
-		if(length(b-a)>jump) return v2;
-		if(length(c-b)>jump) return v1;
-		return (v1*bc+v2*ab)/(ab+bc);
-	}
-
-	// Canvas: Catmull-Rom from 1 to 2. Preview: from 2 to 3, starts exactly where and how the canvas curve ends
-	float3 Curve(float3 p0,float3 p1,float3 p2,float3 p3,float t,float jump,bool preview)
-	{
-		float3 a = preview?p2:p1;
-		float3 b = preview?p3:p2;
-		float3 d = b-a;
-		if(length(d)>jump) return b;
-		float3 end = Velocity(p1,p2,p3,_Dt.y,_Dt.z,jump);
-		float3 m1,m2;
-		if(preview)
-		{
-			m1 = Limit(end*_Dt.z,d);
-			m2 = Limit(2*d-m1,d);
-		}
-		else
-		{
-			m1 = Limit(Velocity(p0,p1,p2,_Dt.x,_Dt.y,jump)*_Dt.y,d);
-			m2 = Limit(end*_Dt.y,d);
-		}
+		float3 d = p2-p1;
+		if(length(d)>jump) return p2;
+		float3 v = d/time.y;
+		bool before = time.x>0 && length(p1-p0)<=jump;
+		bool after = time.z>0 && length(p3-p2)<=jump;
+		float3 m1 = d;
+		float3 m2 = d;
+		if(before) m1 = Limit(((p1-p0)/time.x*time.y+v*time.x)/(time.x+time.y)*time.y,d);
+		if(after) m2 = Limit((v*time.z+(p3-p2)/time.z*time.y)/(time.y+time.z)*time.y,d);
+		if(before && !after) m2 = Limit(2*d-m1,d);
+		if(after && !before) m1 = Limit(2*d-m2,d);
 		float t2 = t*t;
 		float t3 = t2*t;
-		return a+d*(3*t2-2*t3)+m1*(t3-2*t2+t)+m2*(t3-t2);
+		return p1+d*(3*t2-2*t3)+m1*(t3-2*t2+t)+m2*(t3-t2);
 	}
 
 	float3 Unwrap(float2 angle,float2 origin)
@@ -146,41 +128,52 @@ Shader "Graffiti/Render"
 		uint id = round(v.color.r*255);
 		uint stepId = round(v.color.g*255);
 		bool preview = IsPreview();
-		float dist = _Dist[id];
-		uint steps = preview
-			?StepCount(_P2[id].xyz,_R2[id].xy,_P3[id].xyz,_R3[id].xy,dist)
-			:StepCount(_P1[id].xyz,_R1[id].xy,_P2[id].xyz,_R2[id].xy,dist);
-		float grain = Grain(id);
-		float4 color = preview?_C3[id]:_C2[id];
+		float4 color = _C[id];
+		float3 time = float3(_R0[id].z,_R1[id].z,_R2[id].z);
+		float dist = _R0[id].w;
+		float grain = _R1[id].w;
+		float tick = _R2[id].w;
 
-		bool visible = color.a>0 && stepId<steps;
-		// grains are not smeared: the last step draws them with full power
-		if(grain!=0 && stepId!=steps-1) visible = false;
-		if(onlyNeon && (preview || max(color.r,max(color.g,color.b))<=1)) visible = false;
+		o.pos = UnityObjectToClipPos(float4(0,0,0,1));
+		if(color.a<=0) return o;
+		if(onlyNeon && (preview || max(color.r,max(color.g,color.b))<=1)) return o;
 
-		float t = (stepId+1.0)/steps;
-		float3 pos = Curve(_P0[id].xyz,_P1[id].xyz,_P2[id].xyz,_P3[id].xyz,t,dist*0.5,preview);
-		float2 origin = _R2[id].xy;
-		float3 rot = Curve(Unwrap(_R0[id].xy,origin),Unwrap(_R1[id].xy,origin),float3(origin,0),Unwrap(_R3[id].xy,origin),t,1,preview);
-		rot.z = preview?_R3[id].z:_R2[id].z;
+		// grains are not smeared: three handfuls per tick, each one with full power
+		uint steps = grain!=0?3:StepCount(_P1[id].xyz,_R1[id].xy,_P2[id].xyz,_R2[id].xy,dist);
+		if(stepId>=steps) return o;
+		float t = (stepId+0.5)/steps;
+		if(grain==0) t *= color.a;
+		else
+		{
+			t /= time.y;
+			if(t>color.a) return o;
+		}
+
+		float3 pos = Curve(_P0[id].xyz,_P1[id].xyz,_P2[id].xyz,_P3[id].xyz,time,t,dist);
+		float2 origin = _R1[id].xy;
+		float3 rot = Curve(Unwrap(_R0[id].xy,origin),float3(origin,0),Unwrap(_R2[id].xy,origin),Unwrap(_R3[id].xy,origin),time,t,2);
+		float power = lerp(_P1[id].w,_P2[id].w,t);
+		power *= power;
+
+		// everything random comes from the tick, so it is the same for all the players
+		float seed = tick*3+stepId;
+		if(grain!=0) rot.z = frac(seed*0.8191725)*6.2831853;
 
 		float3 ver = v.vertex.xyz;
-		if(!visible || !ProjectZone(ver,pos,rot.xy,dist)) ver = 0;
+		if(!ProjectZone(ver,pos,rot.xy,dist)) return o;
 		// the canvas cuts the paint at its border by itself, the wall does not
 		if(preview) ver.xy = clamp(ver.xy,float2(-8,0),float2(8,9));
 
 		o.pos = UnityObjectToClipPos(float4(ver,1));
+		// 16 meters are 7680 pixels
+		o.texel = (ver.xy+float2(8,0))*480;
 		o.dif = ToCone(ver,pos,rot,dist);
-		// One shadow for all the steps: from the pose of the last one.
-		// The canvas is one frame behind, so it looks through the shot of the last frame
-		o.stencil = preview?ToShot(ver,_P3[id].xyz,_R3[id].xy,_S3[id]):ToShot(ver,_P2[id].xyz,_R2[id].xy,_S2[id]);
-		o.color = color;
-		o.color.a *= grain==0?1.5/steps:1.5;
-		o.data = float4(id,grain,preview?float2(_P3[id].w,_R3[id].w):float2(_P2[id].w,_R2[id].w));
-		// for the gradient: w is the shift of the noise values in this step.
-		// The canvas is one frame behind, it repeats the noise of the last preview
-		if(grain==0) o.data = float4(id,0,0,float(stepId)/steps+_Dt.w+(preview?0:0.3819660));
-		if(!preview) o.data.x += 8;
+		// one shadow for all the steps
+		o.stencil = ToShot(ver,_ShotPos[id].xyz,_ShotRot[id]);
+		o.color = float4(color.rgb,power*(grain==0?_Flow*(preview?8:1)*color.a*time.y/steps:_Flow/3));
+		o.data = grain==0
+			?float4(_R3[id].w,0,0,float(stepId)/steps+frac(tick*0.6180340))
+			:float4(_R3[id].w,grain,frac(seed*float2(0.7548777,0.5698403)));
 		return o;
 	}
 	ENDCG
@@ -272,7 +265,7 @@ Shader "Graffiti/Render"
 					s = 1-exp(-s);
 					// The gradient stays solid, the noise only makes this step a bit stronger or weaker,
 					// just enough to hide the rounding of a 16 bit canvas
-					float noise = frac(_NoiseTex.Load(int3(uint2(i.pos.xy)%128,0)).r+i.data.w);
+					float noise = frac(_NoiseTex.Load(int3(uint2(max(i.texel,0))%128,0)).r+i.data.w);
 					s = saturate(s+(noise*2-1)*min(s,_Noise/256));
 				}
 				else s = min(s,1);
