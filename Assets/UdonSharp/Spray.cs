@@ -116,6 +116,21 @@ public class Spray : UdonSharpBehaviour
 	// In such a frame the pickup gets the place of the hand about three quarters of a frame later than its angle
 	private const float placeDelay = 0.75f;
 	private Vector3 lastTurn;
+
+	// VRChat holds a pickup by the hand of the last frame, and then turns and moves it once more together with the avatar.
+	// Only a frame with two steps of the physics has no extra move, the second step repairs it.
+	// This is the pose of the spray without that extra move
+	private Vector3 itemPos;
+	private Quaternion itemRot = Quaternion.identity;
+	private Vector3 lastBodyPos;
+	private Quaternion lastBodyRot;
+	// the models of the spray, they stand where the paint comes from and not where the pickup is
+	private Transform can;
+	private Vector3 canPos;
+	private Quaternion canRot;
+	private Vector3 headPos;
+	private Quaternion headRot;
+	private bool modelsMoved;
 	private Vector3[] rawHits = new Vector3[maxRaw];
 	private Vector4[] rawShotPoses = new Vector4[maxRaw];
 	private Vector4[] rawShotTurns = new Vector4[maxRaw];
@@ -188,6 +203,11 @@ public class Spray : UdonSharpBehaviour
 		color.a = 0;
 		conePos = sprayHead.position + Vector3.down * 20;
 		localPlayer = Networking.LocalPlayer;
+		can = pickup.transform.Find("Spray");
+		canPos = can.localPosition;
+		canRot = can.localRotation;
+		headPos = sprayHead.localPosition;
+		headRot = sprayHead.localRotation;
 		if (!localPlayer.IsUserInVR()) pickup.enabled = false;
 	}
 
@@ -200,8 +220,22 @@ public class Spray : UdonSharpBehaviour
 		mine = held && pickup.currentPlayer == localPlayer;
 		trigger = 0;
 
-		if (held) Hold();
+		if (held)
+		{
+			itemPos = pickup.transform.position;
+			itemRot = pickup.transform.rotation;
+			if (mine && localPlayer.IsUserInVR()) Straighten(wasMine);
+			Hold();
+		}
 		else pickup.pickupable = true;
+		if (!mine && modelsMoved)
+		{
+			modelsMoved = false;
+			can.localPosition = canPos;
+			can.localRotation = canRot;
+			sprayHead.localPosition = headPos;
+			sprayHead.localRotation = headRot;
+		}
 
 		// a freeze must not paint a long line
 		float step = Mathf.Clamp(Time.deltaTime, 0.001f, 0.3f) * rate;
@@ -256,13 +290,27 @@ public class Spray : UdonSharpBehaviour
 		Shoot();
 	}
 
+	private void Straighten(bool hasLast)
+	{
+		var body = localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.AvatarRoot);
+		if (hasLast && Time.fixedTime - physicsTime < Time.fixedDeltaTime * 1.5f)
+		{
+			var back = lastBodyRot * Quaternion.Inverse(body.rotation);
+			itemPos = back * (itemPos - body.position) + lastBodyPos;
+			itemRot = back * itemRot;
+		}
+		lastBodyPos = body.position;
+		lastBodyRot = body.rotation;
+	}
+
 	private void Hold()
 	{
 		var hand = pickup.transform;
 		var scale = pickup.currentPlayer.GetAvatarEyeHeightAsMeters() * 0.05f;
 		hand.localScale = Vector3.one * scale;
 
-		var poss = hand.position + scale * (hand.rotation * Vector3.forward) * 0.2f + scale * (hand.rotation * Vector3.up) * 2.06f;
+		var forward = itemRot * Vector3.forward;
+		var poss = itemPos + scale * forward * 0.2f + scale * (itemRot * Vector3.up) * 2.06f;
 		if (!active && currentRuler != null) currentRuler.SetPosition(poss);
 		var head = currentRuler != null ? currentRuler.GetPosition(poss) : poss;
 		sprayHead.position = head;
@@ -276,8 +324,11 @@ public class Spray : UdonSharpBehaviour
 			return;
 		}
 
-		conePos = head + Vector3.down * 20 - hand.forward * 0.07f;
-		coneRot = hand.eulerAngles * Mathf.Deg2Rad;
+		sprayHead.rotation = itemRot * headRot;
+		can.SetPositionAndRotation(itemPos + itemRot * canPos * scale, itemRot * canRot);
+		modelsMoved = true;
+		conePos = head + Vector3.down * 20 - forward * 0.07f;
+		coneRot = itemRot.eulerAngles * Mathf.Deg2Rad;
 		size = scale;
 	}
 
@@ -815,7 +866,7 @@ public class Spray : UdonSharpBehaviour
 		{
 			if (colorPicker.activeSelf)
 			{
-				var pos = sprayHead.position + pickup.transform.forward * 0.3f * colorPicker.transform.localScale.x;
+				var pos = sprayHead.position + itemRot * Vector3.forward * 0.3f * colorPicker.transform.localScale.x;
 
 				if (pos != Vector3.zero)
 
@@ -917,8 +968,8 @@ public class Spray : UdonSharpBehaviour
 	{
 		colorPicker.SetActive(true);
 		ResizeColorPicker();
-		colorPicker.transform.position = sprayHead.position + pickup.transform.forward * 0.3f * colorPicker.transform.localScale.x;
-		colorPicker.transform.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
+		colorPicker.transform.position = sprayHead.position + itemRot * Vector3.forward * 0.3f * colorPicker.transform.localScale.x;
+		colorPicker.transform.eulerAngles = new Vector3(0, itemRot.eulerAngles.y, 0);
 		var pos = new Vector3(color.linear.r, color.linear.g, color.linear.b);
 		if (pos.x > 1.1f || pos.y > 1.1f || pos.z > 1.1) pos = (pos - Vector3.one) * 1.2f;
 		colorPick.transform.localPosition = pos;
@@ -937,7 +988,7 @@ public class Spray : UdonSharpBehaviour
 		float scale = eye * menuMaterial.GetFloat("_Size");
 		menuRow = menuMaterial.GetFloat("_RowLength");
 		menu.localScale = Vector3.one * scale;
-		menu.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
+		menu.eulerAngles = new Vector3(0, itemRot.eulerAngles.y, 0);
 		menuOrigin = MenuCursor() - menu.rotation * new Vector3(menuPoint.x, menuPoint.y, (1 - softness) * menuRow) * scale;
 		menuMaterial.SetColor("_Color", color);
 		menuOpen = true;
@@ -956,7 +1007,7 @@ public class Spray : UdonSharpBehaviour
 
 	private Vector3 MenuCursor()
 	{
-		return sprayHead.position + pickup.transform.forward * 0.05f * localPlayer.GetAvatarEyeHeightAsMeters();
+		return sprayHead.position + itemRot * Vector3.forward * 0.05f * localPlayer.GetAvatarEyeHeightAsMeters();
 	}
 
 	private void MoveMenu()
@@ -1015,7 +1066,7 @@ public class Spray : UdonSharpBehaviour
 		menuMaterial.SetVector("_Brush", new Vector4(drop, angle, softness, modes));
 		menuMaterial.SetVector("_Cone", new Vector4(cone, dist * 0.7f, dot.x, dot.y));
 		menuMaterial.SetVector("_Nozzle", sprayHead.position);
-		menuMaterial.SetVector("_NozzleDir", pickup.transform.forward);
+		menuMaterial.SetVector("_NozzleDir", itemRot * Vector3.forward);
 
 		// the drops on the wall have the same size as in the menu
 		width = 0.25f + 1.25f * cone;
