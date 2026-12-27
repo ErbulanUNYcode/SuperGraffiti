@@ -2,44 +2,36 @@ Shader "Graffiti/Render"
 {
 	Properties
 	{
-		_Steps ("Max steps per piece", Range(1, 24)) = 24
+		_Steps ("Max steps per piece", Range(1, 12)) = 12
 		_Flow ("Paint per tick", Float) = 4.5
 		_Gap ("Distance between steps, in spot radii", Range(0.1, 1)) = 0.35
 		_Noise ("Noise over the gradient", Range(0, 1)) = 1
 		_NoiseTex ("Blue noise 128x128", 2D) = "gray" {}
-		_TrafPrev ("Stencil shots of the last frame", 2DArray) = "" {}
-		_TrafTex0 ("TrafTex 0", 2D) = "white" {}
-		_TrafTex1 ("TrafTex 1", 2D) = "white" {}
-		_TrafTex2 ("TrafTex 2", 2D) = "white" {}
-		_TrafTex3 ("TrafTex 3", 2D) = "white" {}
-		_TrafTex4 ("TrafTex 4", 2D) = "white" {}
-		_TrafTex5 ("TrafTex 5", 2D) = "white" {}
-		_TrafTex6 ("TrafTex 6", 2D) = "white" {}
-		_TrafTex7 ("TrafTex 7", 2D) = "white" {}
+		_Slots ("Stencil shots of the slots", 2D) = "black" {}
+		_Hands ("Stencil shots of the hands", 2D) = "black" {}
 	}
 
 	CGINCLUDE
-	#pragma require 2darray
-	#define STENCIL_HISTORY
 	#include "SprayZone.cginc"
+	#define SLOTS 16
 
 	// Every slot is a piece of some stroke, from the point 1 to the point 2. 0 and 3 are their neighbours.
 	// w of the points is the trigger
-	float4 _P0[8];
-	float4 _P1[8];
-	float4 _P2[8];
-	float4 _P3[8];
+	float4 _Point0[SLOTS];
+	float4 _Point1[SLOTS];
+	float4 _Point2[SLOTS];
+	float4 _Point3[SLOTS];
 	// xy are the angles, z are the durations of 0-1, 1-2, 2-3 in ticks, 0 if there is no such neighbour,
-	// w are the reach of the spray, the grain, the tick and the stencil shot
-	float4 _R0[8];
-	float4 _R1[8];
-	float4 _R2[8];
-	float4 _R3[8];
+	// w are the reach of the spray, the grain and the number of the point 2. z of the last one is the number of the spray
+	float4 _Angle0[SLOTS];
+	float4 _Angle1[SLOTS];
+	float4 _Angle2[SLOTS];
+	float4 _Angle3[SLOTS];
 	// w is the part of the piece that is painted
-	float4 _C[8];
-	// the camera of the stencil shot
-	float4 _ShotPos[8];
-	float4 _ShotRot[8];
+	float4 _PieceColor[SLOTS];
+	// the camera of the stencil shot, w is the number of the shot and a half of the view
+	float4 _PieceShotPos[SLOTS];
+	float4 _PieceShotRot[SLOTS];
 	float _Flow;
 	float _Steps;
 	float _Gap;
@@ -52,7 +44,7 @@ Shader "Graffiti/Render"
 		float3 dif : TEXCOORD0;
 		float3 stencil : TEXCOORD1;
 		nointerpolation float4 color : TEXCOORD2;
-		nointerpolation float4 data : TEXCOORD3;// id, grain, random
+		nointerpolation float4 data : TEXCOORD3;// stencil shot, shape (0 is the gradient, 1 is a circle, 2 is a star), 0, noise
 		float2 texel : TEXCOORD4;// pixel of the canvas
 		UNITY_VERTEX_OUTPUT_STEREO
 	};
@@ -118,6 +110,87 @@ Shader "Graffiti/Render"
 		return clamp(ceil(n*n/(n+1.5)),1,round(_Steps));
 	}
 
+	// pcg3d: the same numbers on every video card
+	uint3 Hash(uint3 v)
+	{
+		v = v*1664525u+1013904223u;
+		v.x += v.y*v.z;
+		v.y += v.z*v.x;
+		v.z += v.x*v.y;
+		v ^= v>>16u;
+		v.x += v.y*v.z;
+		v.y += v.z*v.x;
+		v.z += v.x*v.y;
+		return v;
+	}
+
+	// from 0 to 1
+	float3 Random(uint3 v)
+	{
+		return float3(Hash(v)>>8u)/16777216.0;
+	}
+
+	#define PARTICLES 512
+
+	// One drop flies from the nozzle to the wall and leaves a triangle around its shape there.
+	// Everything random comes from the number of the drop and the number of the point, so all the players see the same drops.
+	// Returns false if this drop does not exist
+	bool Drop(uint id,uint index,uint corner,out float3 ver,out float2 shape)
+	{
+		float3 time = float3(_Angle0[id].z,_Angle1[id].z,_Angle2[id].z);
+		float dist = _Angle0[id].w;
+		float type = _Angle1[id].w;
+		ver = 0;
+		shape = 0;
+
+		uint3 seed = uint3(index,_Angle2[id].w,_Angle3[id].z);
+		float3 random = Random(seed);
+		float3 random2 = Random(seed+uint3(0,0,8));
+
+		// the moment of the flight
+		float t = random.x;
+
+		// the radius of the drop, as a part of the reach of the spray, but not smaller than a pixel of the canvas
+		float size = max(type>0?type/160:-type/40,0.002/dist);
+		// the longer the frame the more drops, the trigger opens only a part of them
+		float count = min(_Flow*(type>0?0.008:0.055)/(size*size)*time.y,PARTICLES);
+		float power = lerp(_Point1[id].w,_Point2[id].w,t);
+		if(index>=count*power*power) return false;
+
+		// the direction in the cone, the closer to the center the denser: it is exactly the density of the gradient
+		float r2 = 1-pow(1-random.y,0.2);
+		float2 s,c;
+		sincos(random.z*6.2831853,s.x,c.x);
+		float3 dir = float3(float2(c.x,s.x)*sqrt(r2)*0.25,1);
+
+		float2 origin = _Angle1[id].xy;
+		float2 rot = Curve(Unwrap(_Angle0[id].xy,origin),float3(origin,0),Unwrap(_Angle2[id].xy,origin),Unwrap(_Angle3[id].xy,origin),time,t,2).xy;
+		float3 pos = Curve(_Point0[id].xyz,_Point1[id].xyz,_Point2[id].xyz,_Point3[id].xyz,time,t,dist);
+		sincos(rot,s,c);
+		pos += float3(c.x*s.y,-s.x,c.x*c.y)*0.07;
+		dir.yz = Turn(dir.yz,-rot.x);
+		dir.xz = Turn(dir.xz,rot.y);
+		if(pos.z>0 || dir.z<0.01) return false;
+
+		// some drops do not reach a far wall
+		float way = -pos.z/dir.z;
+		float z = way*0.5/dist;
+		float l = z*z*(1+r2*0.25);
+		if(l>=1 || random2.x>pow(1-l,4)) return false;
+
+		// the triangle around the circle of radius 1, clockwise
+		float2 p = corner==0?float2(0,2):corner==1?float2(1.7320508,-1):float2(-1.7320508,-1);
+		shape = Turn(p,random2.y*6.2831853);
+
+		// a drop that comes from the side is smeared along its way, up to 4 times
+		float2 along = dir.xy/max(length(dir.xy),1e-5);
+		float smear = min(length(dir)/dir.z,4);
+		p += along*dot(p,along)*(smear-1);
+
+		ver = float3(pos.xy+dir.xy*way+p*size*dist,0);
+		return true;
+	}
+
 	v2f Zone(appdata v,bool onlyNeon)
 	{
 		v2f o;
@@ -128,36 +201,41 @@ Shader "Graffiti/Render"
 		uint id = round(v.color.r*255);
 		uint stepId = round(v.color.g*255);
 		bool preview = IsPreview();
-		float4 color = _C[id];
-		float3 time = float3(_R0[id].z,_R1[id].z,_R2[id].z);
-		float dist = _R0[id].w;
-		float grain = _R1[id].w;
-		float tick = _R2[id].w;
+		float4 color = _PieceColor[id];
+		float3 time = float3(_Angle0[id].z,_Angle1[id].z,_Angle2[id].z);
+		float dist = _Angle0[id].w;
+		float grain = _Angle1[id].w;
+		float number = _Angle2[id].w;
 
 		o.pos = UnityObjectToClipPos(float4(0,0,0,1));
 		if(color.a<=0) return o;
 		if(onlyNeon && (preview || max(color.r,max(color.g,color.b))<=1)) return o;
 
-		// grains are not smeared: three handfuls per tick, each one with full power
-		uint steps = grain!=0?3:StepCount(_P1[id].xyz,_R1[id].xy,_P2[id].xyz,_R2[id].xy,dist);
-		if(stepId>=steps) return o;
-		float t = (stepId+0.5)/steps;
-		if(grain==0) t *= color.a;
-		else
+		// the drops are in the same mesh: x is the number, y is the corner
+		if(v.color.b>0.5)
 		{
-			t /= time.y;
-			if(t>color.a) return o;
+			float3 place;
+			float2 shape;
+			if(grain==0 || !Drop(id,round(v.vertex.x),round(v.vertex.y),place,shape)) return o;
+			o.pos = UnityObjectToClipPos(float4(place,1));
+			o.texel = (place.xy+float2(8,0))*480;
+			o.dif = float3(shape,0);
+			o.stencil = ToShot(place,_PieceShotPos[id].xyz,_PieceShotRot[id]);
+			o.color = float4(color.rgb,1);
+			o.data = float4(_PieceShotPos[id].w,grain>0?1:2,0,0);
+			return o;
 		}
+		if(grain!=0) return o;
 
-		float3 pos = Curve(_P0[id].xyz,_P1[id].xyz,_P2[id].xyz,_P3[id].xyz,time,t,dist);
-		float2 origin = _R1[id].xy;
-		float3 rot = Curve(Unwrap(_R0[id].xy,origin),float3(origin,0),Unwrap(_R2[id].xy,origin),Unwrap(_R3[id].xy,origin),time,t,2);
-		float power = lerp(_P1[id].w,_P2[id].w,t);
+		uint steps = StepCount(_Point1[id].xyz,_Angle1[id].xy,_Point2[id].xyz,_Angle2[id].xy,dist);
+		if(stepId>=steps) return o;
+		float t = (stepId+0.5)/steps*color.a;
+
+		float3 pos = Curve(_Point0[id].xyz,_Point1[id].xyz,_Point2[id].xyz,_Point3[id].xyz,time,t,dist);
+		float2 origin = _Angle1[id].xy;
+		float3 rot = Curve(Unwrap(_Angle0[id].xy,origin),float3(origin,0),Unwrap(_Angle2[id].xy,origin),Unwrap(_Angle3[id].xy,origin),time,t,2);
+		float power = lerp(_Point1[id].w,_Point2[id].w,t);
 		power *= power;
-
-		// everything random comes from the tick, so it is the same for all the players
-		float seed = tick*3+stepId;
-		if(grain!=0) rot.z = frac(seed*0.8191725)*6.2831853;
 
 		float3 ver = v.vertex.xyz;
 		if(!ProjectZone(ver,pos,rot.xy,dist)) return o;
@@ -169,11 +247,10 @@ Shader "Graffiti/Render"
 		o.texel = (ver.xy+float2(8,0))*480;
 		o.dif = ToCone(ver,pos,rot,dist);
 		// one shadow for all the steps
-		o.stencil = ToShot(ver,_ShotPos[id].xyz,_ShotRot[id]);
-		o.color = float4(color.rgb,power*(grain==0?_Flow*(preview?8:1)*color.a*time.y/steps:_Flow/3));
-		o.data = grain==0
-			?float4(_R3[id].w,0,0,float(stepId)/steps+frac(tick*0.6180340))
-			:float4(_R3[id].w,grain,frac(seed*float2(0.7548777,0.5698403)));
+		o.stencil = ToShot(ver,_PieceShotPos[id].xyz,_PieceShotRot[id]);
+		o.color = float4(color.rgb,power*_Flow*color.a*time.y/steps);
+		// the noise comes from the number of the point, so it is the same for all the players
+		o.data = float4(_PieceShotPos[id].w,0,0,float(stepId)/steps+frac(number*0.6180340));
 		return o;
 	}
 	ENDCG
@@ -208,59 +285,30 @@ Shader "Graffiti/Render"
 				return Zone(v,false);
 			}
 
-			float Rand(int2 p)
+			// Paint of a drop at a point of its shape
+			float Shape(float2 p,float type)
 			{
-				uint n = asuint(p.x)*1973u+asuint(p.y)*9277u+26699u;
-				n = (n<<13u)^n;
-				return (float)((n*(n*n*15731u+789221u)+1376312589u)&0x7fffffffu)/2147483648.0;
-			}
-
-			// Snaps a point to the center of its grain
-			float3 Snap(float3 dif,float2 rand,float s)
-			{
-				dif *= s;
-				dif.xy -= (dif.xy+2048+rand)%1-0.5;
-				dif.z -= (dif.z+Rand(dif.xy+rand.yx*100))%1-0.5;
-				return dif/s;
-			}
-
-			float Spray(v2f i)
-			{
-				float3 dif = i.dif;
-				uint id = i.data.x+0.01;
-				float type = i.data.y;
-				float2 rand = i.data.zw;
-				float power = i.color.a;
-
-				if(type==0) return Density(dif,i.stencil,id)*power;
-
-				if(type>0)
-				{
-					float s = 40/type;
-					float3 grain = Snap(dif,rand,s);
-					float3 r = (grain-dif)*s*2;
-					float d = dot(r,r);
-					if(d>=1) return 0;
-					return (Density(grain,i.stencil,id)*power>Rand(grain.xy*grain.z*100))*(1-d);
-				}
-
-				float s = -10/type;
-				float3 grain = Snap(dif,rand,s);
-				float3 r = dif+(dif<=grain?0.5:-0.5)/s;
-				r = (grain-r)*s*2;
-				r *= r;
-				r *= r;
-				float star = r.x+r.y+r.z;
-				if(star<=2) return 0;
-				return (Density(grain,i.stencil,id)*power*(2-grain.z)>Rand(grain.xy*grain.z*100))*min((star-2)*3,1);
+				if(type<1.5) return 1-dot(p,p);
+				p = sqrt(abs(p));
+				return min((1-p.x-p.y)*3,1);
 			}
 
 			float4 frag(v2f i) : SV_Target
 			{
-				float s = Spray(i);
-				if(s<=0) discard;
-				if(i.data.y==0)
+				uint shot = i.data.x+0.01;
+				float s;
+				if(i.data.y>0)
 				{
+					// the canvas cuts the paint at its border by itself, the wall does not
+					if(any(i.texel<0) || any(i.texel>float2(7680,4320))) discard;
+					s = Shape(i.dif.xy,i.data.y);
+					if(s<=0) discard;
+					s *= 1-Stencil(shot,i.stencil.xy/max(i.stencil.z,0.001)+0.5);
+				}
+				else
+				{
+					s = Density(i.dif,i.stencil,shot)*i.color.a;
+					if(s<=0) discard;
 					// the result does not depend on the number of steps
 					s = 1-exp(-s);
 					// The gradient stays solid, the noise only makes this step a bit stronger or weaker,
@@ -268,7 +316,6 @@ Shader "Graffiti/Render"
 					float noise = frac(_NoiseTex.Load(int3(uint2(max(i.texel,0))%128,0)).r+i.data.w);
 					s = saturate(s+(noise*2-1)*min(s,_Noise/256));
 				}
-				else s = min(s,1);
 				float3 c = i.color.rgb*i.color.rgb;
 				return float4(c*c,s);
 			}

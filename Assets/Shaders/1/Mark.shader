@@ -2,14 +2,7 @@ Shader "Graffiti/Mark"
 {
 	Properties
 	{
-		_TrafTex0 ("TrafTex 0", 2D) = "white" {}
-		_TrafTex1 ("TrafTex 1", 2D) = "white" {}
-		_TrafTex2 ("TrafTex 2", 2D) = "white" {}
-		_TrafTex3 ("TrafTex 3", 2D) = "white" {}
-		_TrafTex4 ("TrafTex 4", 2D) = "white" {}
-		_TrafTex5 ("TrafTex 5", 2D) = "white" {}
-		_TrafTex6 ("TrafTex 6", 2D) = "white" {}
-		_TrafTex7 ("TrafTex 7", 2D) = "white" {}
+		_Hands ("Stencil shots of the hands", 2D) = "black" {}
 	}
 
 	SubShader
@@ -73,7 +66,7 @@ Shader "Graffiti/Mark"
 				float4 pos : SV_POSITION;
 				float3 dif : TEXCOORD0;
 				float3 stencil : TEXCOORD1;
-				nointerpolation uint id : TEXCOORD2;
+				nointerpolation uint shot : TEXCOORD2;
 			};
 
 			v2f vert(appdata v)
@@ -85,13 +78,13 @@ Shader "Graffiti/Mark"
 				o.pos = UnityObjectToClipPos(float4(ver,1));
 				o.dif = ToCone(ver,_Pos[id].xyz,_Rot[id].xyz,_Dist[id]);
 				o.stencil = ToShot(ver,_ShotPos[id].xyz,_ShotRot[id]);
-				o.id = id;
+				o.shot = round(_ShotPos[id].w);
 				return o;
 			}
 
 			float4 frag(v2f i) : SV_Target
 			{
-				clip(Density(i.dif,i.stencil,i.id)-0.001);
+				clip(Density(i.dif,i.stencil,i.shot)-0.001);
 				return 1;
 			}
 			ENDCG

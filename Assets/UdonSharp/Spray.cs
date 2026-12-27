@@ -27,7 +27,6 @@ public class Spray : UdonSharpBehaviour
 	[SerializeField] private Sprite stars;
 	[SerializeField] private Sprite circles;
 	[SerializeField] private VRCPickup pickup;
-	[SerializeField] private Transform trafaretCam;
 	[SerializeField] private Transform sprayHead;
 	[UdonSynced] private float size = 0.1f;
 
@@ -39,10 +38,9 @@ public class Spray : UdonSharpBehaviour
 	[System.NonSerialized] public Vector3 coneRot;
 	// the color of the spray, alpha is the power of the paint now
 	[System.NonSerialized] public Color paint = Color.clear;
-	// the stencil camera of this frame: its place, then its euler angles and a half of the view in radians
+	// what my stencil camera sees now: its place and the number of the shot, then its euler angles and a half of the view in radians
 	[System.NonSerialized] public Vector4 shotPos;
 	[System.NonSerialized] public Vector4 shotRot;
-	private Camera stencilCamera;
 	private Vector3 lastHit;
 
 	// given by Graffiti
@@ -50,20 +48,27 @@ public class Spray : UdonSharpBehaviour
 	[System.NonSerialized] public int index;
 	[System.NonSerialized] public Vector4[][] canvas;
 	[System.NonSerialized] public Vector4[][] preview;
-	[System.NonSerialized] public Texture stencil;
-	[System.NonSerialized] public RenderTexture lastStencils;
+	[System.NonSerialized] public Camera[] slotCameras;
+	[System.NonSerialized] public Camera[] handCameras;
 
-	// Everything is painted from points, there are 30 of them per second. The painter rounds a point for
-	// the network and paints from the rounded one too, so the line is the same for everybody.
-	// A point lives in the ring by its tick
-	private const int ring = 128;
-	private const int mask = 127;
+	// Every frame of the painter is a point. He sends all of them in packs and the others repeat his strokes
+	// frame by frame. He rounds a point for the network and paints from the rounded one too,
+	// so everybody paints exactly the same. A point lives in the ring by its number
+	private const int ring = 512;
+	private const int mask = 511;
+	private const int pointSize = 7;
+	private const int maxPack = 8;
+	// how many pieces can be painted in one frame by all the sprays together
+	private const int slots = 16;
+	// all the durations are in ticks, 1/30 of a second
 	private const float rate = 30;
-	private const int pointSize = 6;
-	private const int pack = 3;
-	private int[] ticks = new int[ring];
+	// more than 100 points per second do not fit in the network, so very short frames are joined
+	private const float minStep = 0.3f;
+	private const float packStep = 2;
+	private int[] numbers = new int[ring];
 	private Vector4[] points = new Vector4[ring]; // w is the trigger
 	private Vector4[] angles = new Vector4[ring];
+	private float[] steps = new float[ring]; // the time from the previous point
 	private Vector3[] hits = new Vector3[ring];
 	private bool[] starts = new bool[ring];
 	private int[] strokes = new int[ring];
@@ -74,30 +79,31 @@ public class Spray : UdonSharpBehaviour
 	private float[] strokeGrains = new float[strokeMask + 1];
 	private int stroke;
 
-	// the time in ticks, the newest point and the last one that is already on the canvas
-	private int tick = 1;
-	private float phase;
+	// the newest point, the last one that has been played and the last one that is already on the canvas
 	private int newest;
+	private int head;
 	private int drawn;
 
 	// my own stroke
 	private bool mine;
 	private bool active;
+	// my first point, everything before it is of the previous painter
+	private int myFirst;
+	// a point was made in this frame, there is no shot for it yet
+	private bool fresh;
 	private float trigger;
-	private float peak;
-	private ushort[] packet;
+	private float sincePoint;
+	private float sincePack;
+	private float physicsTime;
+	private ushort[] packet = new ushort[maxPack * pointSize];
 	private float[] brush;
 	private float[] noBrush = new float[0];
 	private int packed;
 
-	// the shot of the last frame is copied for the canvas when a tick has passed
-	private bool shotReady;
-	private int shotReadyTick;
-	private int shotTick;
-	private Vector4 lastShotPos;
-	private Vector4 lastShotRot;
-	private Vector4 shotReadyPos;
-	private Vector4 shotReadyRot;
+	// playing of another painter: the time after the head, the time of all the points after it, how long nothing comes
+	private float played;
+	private float queued;
+	private float silence;
 
 	private Color sentColor;
 	private float sentGrain;
@@ -117,8 +123,7 @@ public class Spray : UdonSharpBehaviour
 	{
 		color = sprayMaterial.GetColor("_Color");
 		color.a = 0;
-		stencilCamera = trafaretCam.GetComponent<Camera>();
-		conePos = trafaretCam.position + Vector3.down * 20;
+		conePos = sprayHead.position + Vector3.down * 20;
 		localPlayer = Networking.LocalPlayer;
 		if (!localPlayer.IsUserInVR()) pickup.enabled = false;
 	}
@@ -127,7 +132,6 @@ public class Spray : UdonSharpBehaviour
 	{
 		var fromPos = conePos;
 		var fromRot = coneRot;
-		float fromTrigger = trigger;
 		bool wasMine = mine;
 		bool held = pickup.IsHeld;
 		mine = held && pickup.currentPlayer == localPlayer;
@@ -137,29 +141,41 @@ public class Spray : UdonSharpBehaviour
 		else pickup.pickupable = true;
 
 		// a freeze must not paint a long line
-		float step = Mathf.Min(Time.deltaTime, 0.3f) * rate;
+		float step = Mathf.Clamp(Time.deltaTime, 0.001f, 0.3f) * rate;
+		float physicsStep = Mathf.Min(Time.fixedTime - physicsTime, 0.3f) * rate;
+		physicsTime = Time.fixedTime;
 		if (mine)
 		{
 			if (!wasMine)
 			{
 				fromPos = conePos;
 				fromRot = coneRot;
-				// the rest of the previous painter is finished first
-				tick = Mathf.Max(tick, newest) + 1;
-				phase = 0;
+				sincePoint = 0;
+				silence = 0;
+				myFirst = newest + 1;
 			}
+			fresh = false;
 			trigger = Control();
 			// a resting trigger may tremble near zero
 			if (trigger < 0.01f) trigger = 0;
-			Record(step, fromPos, fromRot, fromTrigger);
+			// A walking player is moved by the physics: two steps in one frame, none in the next one.
+			// So the time has to be of the physics too, or the paint gets dark and bright spots
+			if (localPlayer.GetVelocity().sqrMagnitude > 0.01f) step = physicsStep;
+			Record(step, fromPos, fromRot);
+			// my points are painted at once, and the rest of the previous painter too
+			head = newest;
 			paint = color;
 			paint.a = trigger * trigger;
 			Sync();
 		}
 		else
 		{
-			// the spray was dropped in the middle of a stroke
-			if (active) AddMine(tick + 1, fromPos, fromRot, 0, false);
+			if (active)
+			{
+				// the spray was dropped in the middle of a stroke
+				AddMine(fromPos, fromRot, 0, sincePoint + step, false);
+				head = newest;
+			}
 			Play(step);
 		}
 		Shoot();
@@ -202,27 +218,21 @@ public class Spray : UdonSharpBehaviour
 		RequestSerialization();
 	}
 
-	// Makes points of my stroke, exactly 30 per second whatever the frame rate is
-	private void Record(float step, Vector3 fromPos, Vector3 fromRot, float fromTrigger)
+	private void Record(float step, Vector3 fromPos, Vector3 fromRot)
 	{
-		if (trigger > peak) peak = trigger;
-		phase += step;
-		while (phase >= 1)
+		sincePoint += step;
+		sincePack += step;
+		if (!active)
 		{
-			phase -= 1;
-			tick++;
-			if (!active) continue;
-
-			// the tick was somewhere between two frames
-			float t = Mathf.Clamp01(1 - phase / step);
-			float power = 0;
-			// zero ends the stroke, but a click shorter than a tick has to leave a dot
-			if (trigger > 0) power = Mathf.Max(Mathf.Lerp(fromTrigger, trigger, t), 0.002f);
-			else if (points[newest & mask].w == 0) power = peak;
-			AddMine(tick, Vector3.Lerp(fromPos, conePos, t), LerpAngles(fromRot, coneRot, t), power, false);
-			peak = trigger;
+			if (trigger == 0) return;
+			// the stroke begins in the last frame, the time before it is a pause
+			AddMine(fromPos, fromRot, 0, sincePoint - step, true);
+			sincePoint = step;
 		}
-		if (!active && trigger > 0 && newest < tick) AddMine(tick, conePos, coneRot, 0, true);
+		if (trigger > 0 && sincePoint < minStep) return;
+		// zero ends the stroke
+		AddMine(conePos, coneRot, trigger, Mathf.Max(sincePoint, 0.01f), false);
+		sincePoint = 0;
 	}
 
 	private Vector3 LerpAngles(Vector3 a, Vector3 b, float t)
@@ -237,17 +247,17 @@ public class Spray : UdonSharpBehaviour
 		return (ushort)Mathf.RoundToInt(Mathf.Clamp01(value) * max);
 	}
 
-	private void AddMine(int at, Vector3 pos, Vector3 rot, float power, bool start)
+	private void AddMine(Vector3 pos, Vector3 rot, float power, float step, bool start)
 	{
 		if (start)
 		{
 			var c = color;
 			brush = new float[] { c.r, c.g, c.b, dist, grainMode };
 			AddBrush(brush);
+			sincePack = 0;
 		}
-		if (packed == 0) packet = new ushort[pack * pointSize];
 
-		// 24 meters around the canvas with a step of 0.4 mm
+		// 24 meters around the canvas with a step of 0.4 mm, up to half a second
 		int i = packed * pointSize;
 		packet[i] = Round((pos.x + 12) / 24, 65535);
 		packet[i + 1] = Round((pos.y + 7.5f) / 24, 65535);
@@ -256,21 +266,20 @@ public class Spray : UdonSharpBehaviour
 		packet[i + 4] = Round(Mathf.Repeat(rot.y / (Mathf.PI * 2), 1), 65535);
 		int last = Mathf.RoundToInt(power * 32767);
 		packet[i + 5] = (ushort)(start ? 32768 : last);
-		AddPoint(at, packet, i);
+		packet[i + 6] = Round(step / 15, 65535);
+		AddPoint(newest + 1, packet, i);
+		fresh = true;
 		packed++;
 
 		active = start || last > 0;
-		if (active && packed < pack) return;
+		if (active && packed < maxPack && sincePack < packStep) return;
 
-		var data = packet;
-		if (packed < pack)
-		{
-			data = new ushort[packed * pointSize];
-			System.Array.Copy(packet, data, data.Length);
-		}
-		SendCustomNetworkEvent(NetworkEventTarget.Others, nameof(Points), at - packed + 1, data, brush);
+		var data = new ushort[packed * pointSize];
+		System.Array.Copy(packet, data, data.Length);
+		SendCustomNetworkEvent(NetworkEventTarget.Others, nameof(Points), newest - packed + 1, data, brush);
 		brush = noBrush;
 		packed = 0;
+		sincePack = 0;
 	}
 
 	private void AddBrush(float[] values)
@@ -287,7 +296,8 @@ public class Spray : UdonSharpBehaviour
 		int last = data[i + 5];
 		var pos = new Vector4(data[i] * (24 / 65535f) - 12, data[i + 1] * (24 / 65535f) - 7.5f, data[i + 2] * (24 / 65535f) - 24, (last & 32767) / 32767f);
 		var rot = new Vector4(data[i + 3] * (Mathf.PI * 2 / 65535f), data[i + 4] * (Mathf.PI * 2 / 65535f), 0, 0);
-		ticks[n] = at;
+		numbers[n] = at;
+		steps[n] = data[i + 6] * (15 / 65535f);
 		points[n] = pos;
 		angles[n] = rot;
 		starts[n] = last >= 32768;
@@ -308,77 +318,86 @@ public class Spray : UdonSharpBehaviour
 	}
 
 	// Points of another player. brush is not empty only in the first packet of a stroke
-	[NetworkCallable(20)]
+	[NetworkCallable(60)]
 	public void Points(int first, ushort[] data, float[] brush)
 	{
 		if (mine) return;
-		int count = data.Length / pointSize;
-		int lag = Mathf.CeilToInt(delay * rate);
-		bool far = first <= newest || first > newest + 60;
+		bool far = first <= newest || first > newest + ring / 2;
+		bool idle = drawn >= newest;
 		if (brush.Length > 0)
 		{
 			AddBrush(brush);
-			if (far || drawn >= newest)
+			if (far || idle)
 			{
 				newest = first - 1;
+				head = newest;
 				drawn = newest;
-				shotTick = newest;
-				shotReady = false;
-				tick = first + count - 1 - lag;
-				phase = 0;
+				idle = true;
+				queued = 0;
 			}
 		}
 		// the beginning of this stroke was not here
 		else if (far || newest == 0) return;
 
-		for (int i = 0; i < count; i++) AddPoint(first + i, data, i * pointSize);
-
-		// packets come unevenly, so the clock only slowly follows them
-		float late = newest - lag - tick - phase;
-		if (Mathf.Abs(late) > 15) tick = newest - lag;
-		else phase += late * 0.1f;
+		int count = data.Length / pointSize;
+		for (int i = 0; i < count; i++)
+		{
+			AddPoint(first + i, data, i * pointSize);
+			queued += steps[newest & mask];
+		}
+		silence = 0;
+		if (brush.Length > 0 && idle)
+		{
+			// the pause before the stroke is not interesting anymore, it begins after the delay
+			queued -= steps[first & mask];
+			steps[first & mask] = 0;
+			played = queued - delay * rate;
+		}
 	}
 
-	// The pose of another painter comes from the points
+	// Repeats another painter frame by frame
 	private void Play(float step)
 	{
 		paint.a = 0;
 		if (drawn >= newest) return;
-		phase += step;
-		while (phase >= 1)
-		{
-			phase -= 1;
-			tick++;
-		}
-		while (phase < 0)
-		{
-			phase += 1;
-			tick--;
-		}
+		silence += step;
 
-		int a = Mathf.Min(tick, newest);
+		// packets come unevenly, so the speed changes a little to keep the delay
+		float late = queued - played - delay * rate;
+		bool ended = points[newest & mask].w == 0 && !starts[newest & mask];
+		if (late > 15) played += late;
+		else if (late > 0 || !ended) step *= 1 + Mathf.Clamp(late * 0.03f, -0.1f, 0.2f);
+		played += step;
+		while (head < newest && played >= steps[(head + 1) & mask])
+		{
+			head++;
+			played -= steps[head & mask];
+			queued -= steps[head & mask];
+		}
+		if (head == newest) played = Mathf.Min(played, 0);
+
 		// not started yet: wait at the first point
-		if (a <= drawn) a = Has(drawn) ? drawn : drawn + 1;
+		int a = head > drawn || Has(head) ? head : head + 1;
 		if (!Has(a)) return;
 		int n = a & mask;
 		conePos = points[n];
 		coneRot = angles[n];
 		float power = points[n].w;
-		if (a == tick && Joined(a + 1))
+		if (a == head && Joined(a + 1))
 		{
 			n = (a + 1) & mask;
-			conePos = Vector3.Lerp(conePos, points[n], phase);
-			coneRot = LerpAngles(coneRot, angles[n], phase);
-			power = Mathf.Lerp(power, points[n].w, phase);
+			float t = Mathf.Clamp01(played / Mathf.Max(steps[n], 0.001f));
+			conePos = Vector3.Lerp(conePos, points[n], t);
+			coneRot = LerpAngles(coneRot, angles[n], t);
+			power = Mathf.Lerp(power, points[n].w, t);
 		}
-		if (tick > newest) power = 0;
 		paint = strokeColors[strokes[n]];
 		paint.a = power * power;
 	}
 
 	private bool Has(int at)
 	{
-		return at > 0 && at <= newest && ticks[at & mask] == at;
+		return at > 0 && at <= newest && numbers[at & mask] == at;
 	}
 
 	// Is there paint between this point and the previous one
@@ -387,72 +406,88 @@ public class Spray : UdonSharpBehaviour
 		return Has(at) && !starts[at & mask] && Has(at - 1);
 	}
 
-	// The stencil camera covers all the paint that is not on the canvas yet: it looks between the wall point
-	// where this paint begins and the current one, its view is the cone of the spray (28 degrees) plus the angle
-	// between them. The stroke lies on the diagonal of the frame, so the view can be narrower
+	// Every hand has two stencil cameras that work in turn. The preview and the mark look through the shot of this frame,
+	// and the canvas through the shot of the last one: it is still whole in the texture of the other camera
+	private Camera handCamera;
+	private bool shooting;
+	private int side;
+	private Vector4 lastShotPos;
+	private Vector4 lastShotRot;
+
 	private void Shoot()
 	{
-		bool wet = drawn < newest || active;
-		var cam = trafaretCam.gameObject;
-		if (cam.activeSelf != (mine || wet)) cam.SetActive(mine || wet);
-		if (!mine && !wet) return;
+		if (shooting) handCamera.enabled = false;
+		shooting = mine;
+		if (!mine) return;
 
-		float reach = mine ? dist : strokeDists[strokes[newest & mask]];
-		var forward = Forward(coneRot);
-		var nozzle = conePos + forward * 0.07f;
-		var hit = Hit(conePos, forward, reach);
-		var from = lastHit;
-		lastHit = hit;
-		if (wet)
-		{
-			if (Has(drawn)) from = hits[drawn & mask];
-			else if (Has(drawn + 1)) from = hits[(drawn + 1) & mask];
-		}
+		side = 1 - side;
+		int number = (pickup.currentHand == VRC_Pickup.PickupHand.Right ? 0 : 2) + side;
+		handCamera = handCameras[number];
+		handCamera.enabled = true;
 
+		Aim(handCamera, conePos, coneRot, active && Has(drawn) ? hits[drawn & mask] : lastHit, dist);
+		lastHit = Hit(conePos, Forward(coneRot), dist);
+		lastShotPos = shotPos;
+		lastShotRot = shotRot;
+		shotPos = aimPos;
+		shotPos.w = slots + number;
+		shotRot = aimRot;
+	}
+
+	private Vector4 aimPos;
+	private Vector4 aimRot;
+
+	// A stencil camera stands in the nozzle and sees a whole piece of a stroke: it looks between the wall point
+	// where the piece begins and the one where it ends, its view is the cone of the spray (28 degrees) plus
+	// the angle between them. The piece lies on the diagonal of the frame, so the view can be narrower
+	private void Aim(Camera camera, Vector3 pos, Vector3 rot, Vector3 from, float reach)
+	{
+		var forward = Forward(rot);
+		var nozzle = pos + forward * 0.07f;
 		var toFrom = (from - nozzle).normalized;
 		float view = Mathf.Min(28 + Vector3.Angle(toFrom, forward) * 0.9f, 140);
 		var look = (toFrom + forward).normalized;
 		var up = (forward - toFrom).normalized;
 		up += Vector3.Cross(look, up);
-		trafaretCam.SetPositionAndRotation(nozzle + Vector3.up * 20, Quaternion.LookRotation(look, up));
-		stencilCamera.fieldOfView = view;
-		stencilCamera.farClipPlane = reach * 2 + 0.1f;
-		shotPos = nozzle;
-		shotRot = trafaretCam.eulerAngles * Mathf.Deg2Rad;
-		shotRot.w = view * 0.5f * Mathf.Deg2Rad;
+		var place = camera.transform;
+		place.SetPositionAndRotation(nozzle + Vector3.up * 20, Quaternion.LookRotation(look, up));
+		camera.fieldOfView = view;
+		camera.farClipPlane = reach * 2 + 0.1f;
+		aimPos = nozzle;
+		aimRot = place.eulerAngles * Mathf.Deg2Rad;
+		aimRot.w = view * 0.5f * Mathf.Deg2Rad;
 	}
 
 	// Gives the pieces of the strokes to the workers. Called by Graffiti after all the sprays are updated
 	public void Draw()
 	{
-		if (shotReady)
-		{
-			// the cameras render after LateUpdate, so the shot of the last frame is still there
-			VRCGraphics.Blit(stencil, lastStencils, 0, index);
-			lastShotPos = shotReadyPos;
-			lastShotRot = shotReadyRot;
-			shotTick = shotReadyTick;
-			shotReady = false;
-		}
 		if (drawn >= newest && !active) return;
 
 		int count = system.canvasCount;
 		int color = -1;
-		while (drawn < newest)
+		while (drawn < head)
 		{
 			int next = drawn + 1;
-			if (next > tick) break;
 			if (Joined(next))
 			{
-				if (next > shotTick) break;
 				int n = next & mask;
 				// the curve needs one more point, but does not wait for it forever
-				if (next == newest && points[n].w > 0 && tick < newest + 30) break;
-				if (count == 8) break;
+				if (next == newest && points[n].w > 0 && silence < 30) break;
+				bool my = mine && next >= myFirst;
+				if (my && fresh && next == newest) break;
+				if (count == slots) break;
 				// two colors of one spray would be mixed in one frame, so the second one waits
 				if (color != -1 && color != strokes[n]) break;
 				color = strokes[n];
-				Order(canvas, count++, next, index + 8, lastShotPos, lastShotRot);
+				if (my) Piece(canvas, count, next, lastShotPos, lastShotRot);
+				else
+				{
+					// every slot has its own stencil camera, it takes the shot of this piece right before the canvas
+					Aim(slotCameras[count], points[n], angles[n], hits[drawn & mask], strokeDists[color]);
+					aimPos.w = count;
+					Piece(canvas, count, next, aimPos, aimRot);
+				}
+				count++;
 			}
 			drawn = next;
 		}
@@ -463,24 +498,23 @@ public class Spray : UdonSharpBehaviour
 		if (mine)
 		{
 			count = system.previewCount;
-			for (int i = drawn + 1; i <= newest && count < 8; i++)
-				if (Joined(i)) Order(preview, count++, i, index, shotPos, shotRot);
-			if (active && phase > 0 && count < 8) Order(preview, count++, newest + 1, index, shotPos, shotRot);
+			for (int i = drawn + 1; i <= newest && count < slots; i++)
+				if (Joined(i))
+				{
+					Piece(preview, count, i, shotPos, shotRot);
+					count++;
+				}
+			if (active && sincePoint > 0 && count < slots)
+			{
+				Piece(preview, count, newest + 1, shotPos, shotRot);
+				count++;
+			}
 			system.previewCount = count;
-		}
-
-		if (tick > shotTick)
-		{
-			shotReady = true;
-			shotReadyTick = tick;
-			shotReadyPos = shotPos;
-			shotReadyRot = shotRot;
 		}
 	}
 
-	// A piece of a stroke that ends at this point.
-	// The point after the newest one is my hand
-	private void Order(Vector4[][] to, int slot, int at, int shot, Vector4 cameraPos, Vector4 cameraRot)
+	// A piece of a stroke that ends at this point. The point after the newest one is my hand
+	private void Piece(Vector4[][] to, int slot, int at, Vector4 cameraPos, Vector4 cameraRot)
 	{
 		int a = (at - 1) & mask;
 		int b = at & mask;
@@ -493,45 +527,42 @@ public class Spray : UdonSharpBehaviour
 		{
 			p0 = points[(at - 2) & mask];
 			r0 = angles[(at - 2) & mask];
-			r0.z = 1;
+			r0.z = steps[a];
 		}
-		float live = Mathf.Max(phase, 0.05f);
-		r1.z = 1;
-		Vector4 p2, r2, p3, r3;
+		Vector4 p2, r2;
 		if (at > newest)
 		{
 			p2 = conePos;
 			p2.w = trigger;
 			r2 = coneRot;
-			r1.z = live;
 			r2.z = 0;
-			p3 = p2;
-			r3 = r2;
+			r1.z = sincePoint;
 		}
 		else
 		{
 			p2 = points[b];
 			r2 = angles[b];
-			p3 = p2;
-			r3 = r2;
-			if (Joined(at + 1))
-			{
-				p3 = points[(at + 1) & mask];
-				r3 = angles[(at + 1) & mask];
-				r2.z = 1;
-			}
-			else if (active && at == newest)
-			{
-				p3 = conePos;
-				r3 = coneRot;
-				r2.z = live;
-			}
+			r1.z = steps[b];
 		}
-		// the durations are in z, the rest of the piece is in w
+		var p3 = p2;
+		var r3 = r2;
+		if (Joined(at + 1))
+		{
+			p3 = points[(at + 1) & mask];
+			r3 = angles[(at + 1) & mask];
+			r2.z = steps[(at + 1) & mask];
+		}
 		r0.w = strokeDists[k];
 		r1.w = strokeGrains[k] * 2;
 		r2.w = at & 4095;
-		r3.w = shot;
+		// the numbers of the drops must differ between the sprays
+		r3.z = index;
+		Put(to, slot, p0, p1, p2, p3, r0, r1, r2, r3, strokeColors[k], cameraPos, cameraRot);
+	}
+
+	// What is in the angles is written in the shader
+	private void Put(Vector4[][] to, int slot, Vector4 p0, Vector4 p1, Vector4 p2, Vector4 p3, Vector4 r0, Vector4 r1, Vector4 r2, Vector4 r3, Vector4 c, Vector4 cameraPos, Vector4 cameraRot)
+	{
 		to[0][slot] = p0;
 		to[1][slot] = p1;
 		to[2][slot] = p2;
@@ -540,7 +571,7 @@ public class Spray : UdonSharpBehaviour
 		to[5][slot] = r1;
 		to[6][slot] = r2;
 		to[7][slot] = r3;
-		to[8][slot] = strokeColors[k];
+		to[8][slot] = c;
 		to[9][slot] = cameraPos;
 		to[10][slot] = cameraRot;
 	}

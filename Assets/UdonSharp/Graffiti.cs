@@ -13,9 +13,9 @@ public class Graffiti : UdonSharpBehaviour
 	[SerializeField] private Material skyMaterial;
 	[SerializeField] private Spray[] sprays;
 	[SerializeField] private ReadRenderTexture RTSync;
-	// The workers: every frame the sprays bring up to 8 pieces of strokes for the canvas and 8 for the preview
-	// on the wall. The names of these arrays in the shader, what is in them is in Spray.Order
-	private string[] orderNames = new string[] { "_P0", "_P1", "_P2", "_P3", "_R0", "_R1", "_R2", "_R3", "_C", "_ShotPos", "_ShotRot" };
+	// The workers: every frame the sprays bring up to 16 pieces of strokes for the canvas and 16 for the preview
+	// on the wall. The names of these arrays in the shader, what is in them is in Spray.Put
+	private string[] orderNames = new string[] { "_Point0", "_Point1", "_Point2", "_Point3", "_Angle0", "_Angle1", "_Angle2", "_Angle3", "_PieceColor", "_PieceShotPos", "_PieceShotRot" };
 	private Vector4[][] canvas;
 	private Vector4[][] preview;
 	[System.NonSerialized] public int canvasCount;
@@ -41,6 +41,9 @@ public class Graffiti : UdonSharpBehaviour
 	[SerializeField] private MeshRenderer previewRenderer;
 	[SerializeField] private Camera paintCamera;
 	[SerializeField] private Camera markCamera;
+	// one stencil camera for every slot of the canvas, and two for each hand of the player
+	[SerializeField] private Camera[] slotCameras;
+	[SerializeField] private Camera[] handCameras;
 	private int lastRight = -1;
 	private int lastLeft = -1;
 	private bool contOneFrame = true;
@@ -64,12 +67,11 @@ public class Graffiti : UdonSharpBehaviour
 		preview = new Vector4[orderNames.Length][];
 		for (int i = 0; i < orderNames.Length; i++)
 		{
-			canvas[i] = new Vector4[8];
-			preview[i] = new Vector4[8];
+			canvas[i] = new Vector4[16];
+			preview[i] = new Vector4[16];
 		}
 		previewBlock = new MaterialPropertyBlock();
 
-		var lastStencils = (RenderTexture)material.GetTexture("_TrafPrev");
 		for (int i = 0; i < count; i++)
 		{
 			var s = sprays[i];
@@ -77,8 +79,8 @@ public class Graffiti : UdonSharpBehaviour
 			s.system = this;
 			s.canvas = canvas;
 			s.preview = preview;
-			s.stencil = material.GetTexture("_TrafTex" + i);
-			s.lastStencils = lastStencils;
+			s.slotCameras = slotCameras;
+			s.handCameras = handCameras;
 		}
 
 		skip = new Vector4[sprays.Length];
@@ -169,13 +171,16 @@ public class Graffiti : UdonSharpBehaviour
 		lastLeft = currentLeft;
 
 		paintCamera.enabled = canvasCount > 0;
+		// my own pieces look through the cameras of the hands
+		for (int i = 0; i < Mathf.Max(canvasCount, lastCanvasCount); i++)
+			slotCameras[i].enabled = i < canvasCount && canvas[9][i].w < 16;
 		// an order must be painted only once, even if the camera renders one more time:
 		// after its frame the slot is cleared
 		if (canvasCount > 0 || lastCanvasCount > 0)
 		{
 			for (int i = canvasCount; i < lastCanvasCount; i++) canvas[8][i] = Vector4.zero;
 			lastCanvasCount = canvasCount;
-			if (canvasCount == 0) material.SetVectorArray("_C", canvas[8]);
+			if (canvasCount == 0) material.SetVectorArray("_PieceColor", canvas[8]);
 			else for (int i = 0; i < orderNames.Length; i++) material.SetVectorArray(orderNames[i], canvas[i]);
 		}
 

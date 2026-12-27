@@ -26,8 +26,7 @@ public static class GraffitiPassesSetup
 		var mesh = MergeZones();
 		var paintMaterial = AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/1/R.mat");
 		var markMaterial = new Material(Shader.Find("Graffiti/Mark"));
-		for (int i = 0; i < 8; i++)
-			markMaterial.SetTexture("_TrafTex" + i, paintMaterial.GetTexture("_TrafTex" + i));
+		markMaterial.SetTexture("_Hands", paintMaterial.GetTexture("_Hands"));
 		AssetDatabase.CreateAsset(markMaterial, "Assets/Shaders/1/M.mat");
 
 		var view = AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/1/V.mat");
@@ -56,7 +55,8 @@ public static class GraffitiPassesSetup
 		Debug.Log("Graffiti passes: ready");
 	}
 
-	private const int maxSteps = 24;
+	private const int maxSteps = 12;
+	private const int slots = 16;
 
 	[MenuItem("Tools/Graffiti/Setup smooth strokes")]
 	private static void SetupStrokes()
@@ -80,25 +80,102 @@ public static class GraffitiPassesSetup
 		Debug.Log("Graffiti smooth strokes: ready");
 	}
 
+	[MenuItem("Tools/Graffiti/Setup stencil cameras")]
+	private static void SetupStencilCameras()
+	{
+		var all = Object.FindObjectsOfType<Camera>(true);
+		var source = System.Array.Find(all, c => c.name == "Camera (0)" || c.name == "SlotCamera (0)");
+
+		var parent = new GameObject("StencilCameras").transform;
+		Undo.RegisterCreatedObjectUndo(parent.gameObject, "Stencil cameras");
+		var graffiti = new SerializedObject(Object.FindObjectOfType<Graffiti>());
+		CreateCameras(graffiti.FindProperty("slotCameras"), source, parent, "SlotCamera", "Slots", 4);
+		CreateCameras(graffiti.FindProperty("handCameras"), source, parent, "HandCamera", "Hands", 2);
+		graffiti.ApplyModifiedProperties();
+
+		// first the stencils, then the canvas
+		var paintCamera = GameObject.Find("RenderCamera").GetComponent<Camera>();
+		Undo.RecordObject(paintCamera, "Stencil cameras");
+		paintCamera.depth = 1;
+
+		// the old ones: a camera and a texture for every spray
+		foreach (var camera in all)
+			if (camera.name.StartsWith("Camera (") || camera.name.StartsWith("SlotCamera") || camera.name.StartsWith("HandCamera"))
+				Undo.DestroyObjectImmediate(camera.gameObject);
+		for (int i = 0; i < 8; i++) AssetDatabase.DeleteAsset("Assets/Shaders/Trafaret/TR " + i + ".renderTexture");
+
+		EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+		Debug.Log("Graffiti stencil cameras: ready");
+	}
+
+	// side x side cameras, each one has its own square in the texture
+	private static void CreateCameras(SerializedProperty list, Camera source, Transform parent, string name, string texture, int side)
+	{
+		var shots = AssetDatabase.LoadAssetAtPath<RenderTexture>("Assets/Shaders/Trafaret/" + texture + ".renderTexture");
+		list.arraySize = side * side;
+		for (int i = 0; i < side * side; i++)
+		{
+			var camera = new GameObject(name + " (" + i + ")").AddComponent<Camera>();
+			camera.CopyFrom(source);
+			camera.transform.SetParent(parent);
+			camera.targetTexture = shots;
+			camera.rect = new Rect(i % side / (float)side, i / side / (float)side, 1f / side, 1f / side);
+			camera.aspect = 1;
+			camera.allowHDR = false;
+			camera.allowMSAA = false;
+			camera.depth = 0;
+			camera.enabled = false;
+			list.GetArrayElementAtIndex(i).objectReferenceValue = camera;
+		}
+	}
+
 	// All sprays of step 0, then all sprays of step 1...: two colors in one place are mixed evenly
 	private static Mesh StepZones()
 	{
 		var zones = AssetDatabase.LoadAssetAtPath<Mesh>("Assets/3D/SprayZones.asset");
-		var parts = new CombineInstance[maxSteps];
-		for (int step = 0; step < maxSteps; step++)
+		// the zones of 8 slots are in the asset, the other 8 are the same
+		var parts = new CombineInstance[maxSteps * slots / 8];
+		for (int i = 0; i < parts.Length; i++)
 		{
 			var part = Object.Instantiate(zones);
 			var colors = part.colors32;
-			for (int i = 0; i < colors.Length; i++) colors[i].g = (byte)step;
+			for (int j = 0; j < colors.Length; j++)
+			{
+				colors[j].r += (byte)(i % (slots / 8) * 8);
+				colors[j].g = (byte)(i / (slots / 8));
+			}
 			part.colors32 = colors;
-			parts[step].mesh = part;
-			parts[step].transform = Matrix4x4.identity;
+			parts[i].mesh = part;
+			parts[i].transform = Matrix4x4.identity;
 		}
 		var mesh = new Mesh();
 		mesh.CombineMeshes(parts);
+		AddDrops(mesh);
 		mesh.bounds = zones.bounds;
 		AssetDatabase.CreateAsset(mesh, "Assets/3D/PaintZones.asset");
 		return mesh;
+	}
+
+	// Triangles for the drops: x is the number of the drop, y is the corner, r is the slot, b tells a drop from a zone.
+	// All the slots of the drop 0, then all the slots of the drop 1...
+	private static void AddDrops(Mesh mesh)
+	{
+		const int drops = 512;
+		var vertices = new System.Collections.Generic.List<Vector3>(mesh.vertices);
+		var colors = new System.Collections.Generic.List<Color32>(mesh.colors32);
+		var triangles = new System.Collections.Generic.List<int>(mesh.triangles);
+		for (int drop = 0; drop < drops; drop++)
+			for (byte slot = 0; slot < slots; slot++)
+				for (int corner = 0; corner < 3; corner++)
+				{
+					triangles.Add(vertices.Count);
+					vertices.Add(new Vector3(drop, corner, 0));
+					colors.Add(new Color32(slot, 0, 255, 0));
+				}
+		mesh.Clear();
+		mesh.SetVertices(vertices);
+		mesh.SetColors(colors);
+		mesh.SetTriangles(triangles, 0);
 	}
 
 	private static Mesh MergeZones()

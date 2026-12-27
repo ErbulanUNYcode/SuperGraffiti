@@ -15,14 +15,9 @@ float4 _Pos[8];
 float4 _Rot[8];
 float _Dist[8];
 
-sampler2D _TrafTex0;
-sampler2D _TrafTex1;
-sampler2D _TrafTex2;
-sampler2D _TrafTex3;
-sampler2D _TrafTex4;
-sampler2D _TrafTex5;
-sampler2D _TrafTex6;
-sampler2D _TrafTex7;
+// Shots of the stencil cameras: 4x4 for the slots of the canvas and 2x2 for the hands of the player
+sampler2D _Slots;
+sampler2D _Hands;
 
 float2 Turn(float2 v,float angle)
 {
@@ -78,33 +73,19 @@ float3 ToShot(float3 p,float3 cameraPos,float4 shot)
 	return dif;
 }
 
-#ifdef STENCIL_HISTORY
-UNITY_DECLARE_TEX2DARRAY(_TrafPrev);
-#endif
-
-// 0-7 are the shots of the current frame, 8-15 are the ones of the previous frame
-float Stencil(uint id,float2 uv)
+// 0-15 are the slots, 16-19 are the hands
+float Stencil(uint shot,float2 uv)
 {
-#ifdef STENCIL_HISTORY
-	[branch] if(id>=8) return UNITY_SAMPLE_TEX2DARRAY_LOD(_TrafPrev,float3(uv,id-8),0).a;
-#endif
-	float4 p = float4(uv,0,0);
-	[branch] switch(id)
-	{
-		case 0: return tex2Dlod(_TrafTex0,p).a;
-		case 1: return tex2Dlod(_TrafTex1,p).a;
-		case 2: return tex2Dlod(_TrafTex2,p).a;
-		case 3: return tex2Dlod(_TrafTex3,p).a;
-		case 4: return tex2Dlod(_TrafTex4,p).a;
-		case 5: return tex2Dlod(_TrafTex5,p).a;
-		case 6: return tex2Dlod(_TrafTex6,p).a;
-		default: return tex2Dlod(_TrafTex7,p).a;
-	}
+	// a half of a pixel from the neighbours
+	uv = clamp(uv,0.5/512,1-0.5/512);
+	[branch] if(shot<16) return tex2Dlod(_Slots,float4((uv+float2(shot%4,shot/4))/4,0,0)).a;
+	shot -= 16;
+	return tex2Dlod(_Hands,float4((uv+float2(shot%2,shot/2))/2,0,0)).a;
 }
 
 // Paint density at a point of the cone, 0 outside of it.
 // stencil is the same point in the space of the stencil camera, see ToShot
-float Density(float3 dif,float3 stencil,uint id)
+float Density(float3 dif,float3 stencil,uint shot)
 {
 	if(dif.z<=0 || dif.z+0.05<=abs(dif.x) || dif.z+0.05<=abs(dif.y)) return 0;
 	float2 r = dif.xy/dif.z;
@@ -113,7 +94,7 @@ float Density(float3 dif,float3 stencil,uint id)
 	dif.xy *= 0.5;
 	float l = dot(dif,dif);
 	if(l>=1) return 0;
-	return pow((1-l)*(1-d),4)*(1-Stencil(id,stencil.xy/max(stencil.z,0.001)+0.5));
+	return pow((1-l)*(1-d),4)*(1-Stencil(shot,stencil.xy/max(stencil.z,0.001)+0.5));
 }
 
 #endif
