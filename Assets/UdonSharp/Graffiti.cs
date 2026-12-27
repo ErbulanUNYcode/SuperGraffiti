@@ -7,7 +7,6 @@ using VRC.SDK3.Rendering;
 public class Graffiti : UdonSharpBehaviour
 {
 	[SerializeField] private GameObject colorPicker;
-	[SerializeField] private GameObject grainChanger;
 	[SerializeField] private Material material;
 	[SerializeField] private Material markMaterial;
 	[SerializeField] private Material skyMaterial;
@@ -15,7 +14,7 @@ public class Graffiti : UdonSharpBehaviour
 	[SerializeField] private ReadRenderTexture RTSync;
 	// The workers: every frame the sprays bring up to 16 pieces of strokes for the canvas and 16 for the preview
 	// on the wall. The names of these arrays in the shader, what is in them is in Spray.Put
-	private string[] orderNames = new string[] { "_Point0", "_Point1", "_Point2", "_Point3", "_Angle0", "_Angle1", "_Angle2", "_Angle3", "_PieceColor", "_PieceShotPos", "_PieceShotRot" };
+	private string[] orderNames = new string[] { "_Point0", "_Point1", "_Point2", "_Point3", "_Angle0", "_Angle1", "_Angle2", "_Angle3", "_PieceColor", "_PieceShotPos", "_PieceShotRot", "_PieceStyle" };
 	private Vector4[][] canvas;
 	private Vector4[][] preview;
 	[System.NonSerialized] public int canvasCount;
@@ -135,7 +134,9 @@ public class Graffiti : UdonSharpBehaviour
 			sprays[(i + first) % sprays.Length].Draw();
 
 			var s = sprays[i];
-			positions[i] = s.conePos;
+			Vector4 pos = s.conePos;
+			pos.w = s.coneWidth;
+			positions[i] = pos;
 			rotations[i] = s.coneRot;
 			colors[i] = s.paint;
 			shotPositions[i] = s.shotPos;
@@ -147,7 +148,6 @@ public class Graffiti : UdonSharpBehaviour
 		if (currentRight == -1)
 		{
 			colorPicker.SetActive(false);
-			grainChanger.SetActive(false);
 		}
 
 		skyMaterial.SetVectorArray("_Rot", rotations);

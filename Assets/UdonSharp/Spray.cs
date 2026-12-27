@@ -19,16 +19,19 @@ public class Spray : UdonSharpBehaviour
 	[SerializeField] private Transform colorPalette;
 	[SerializeField] private GameObject paletteExem;
 	[SerializeField] private GameObject paletteExemBlack;
-	[UdonSynced] private float grainMode = 0;
-	[SerializeField] private GameObject grainChanger;
-	[SerializeField] private GameObject grain;
-	[SerializeField] private SpriteRenderer grainView;
-	[SerializeField] private Sprite gradient;
-	[SerializeField] private Sprite stars;
-	[SerializeField] private Sprite circles;
+	// What the menu has made. x is the radius of a drop as a part of dist, y is the angle in the zone: more than 0
+	// makes a part of the drops smaller, less than 0 paler. z is the softness, for a snowflake it is the pattern.
+	// w is 0 for the gradient, else the number of the figure from 1, plus 8 for its second mode
+	[UdonSynced] private Vector4 style = new Vector4(0, 0, 1, 0);
+	// how wide the cone is, 1 is 28 degrees
+	[UdonSynced] private float width = 1;
 	[SerializeField] private VRCPickup pickup;
 	[SerializeField] private Transform sprayHead;
 	[UdonSynced] private float size = 0.1f;
+
+	// The menu of the drops, the same one for all the sprays
+	[SerializeField] private Transform menu;
+	[SerializeField] private Material menuMaterial;
 
 	// How far behind the painter the others see the paint. Has to be close to the lag of the spray itself
 	[SerializeField] private float delay = 0.3f;
@@ -72,11 +75,15 @@ public class Spray : UdonSharpBehaviour
 	private Vector3[] hits = new Vector3[ring];
 	private bool[] starts = new bool[ring];
 	private int[] strokes = new int[ring];
-	// what does not change during a stroke: the color and the size
+	// the shot of my stencil camera in the frame of this point
+	private Vector4[] shotPoses = new Vector4[ring];
+	private Vector4[] shotTurns = new Vector4[ring];
+	// what does not change during a stroke
 	private const int strokeMask = 15;
 	private Vector4[] strokeColors = new Vector4[strokeMask + 1];
 	private float[] strokeDists = new float[strokeMask + 1];
-	private float[] strokeGrains = new float[strokeMask + 1];
+	private Vector4[] strokeStyles = new Vector4[strokeMask + 1];
+	private float[] strokeWidths = new float[strokeMask + 1];
 	private int stroke;
 
 	// the newest point, the last one that has been played and the last one that is already on the canvas
@@ -89,7 +96,30 @@ public class Spray : UdonSharpBehaviour
 	private bool active;
 	// my first point, everything before it is of the previous painter
 	private int myFirst;
-	// a point was made in this frame, there is no shot for it yet
+	// A headset gives the hand not where it is but where it will be when the frame is shown. If frames are lost, one frame
+	// is shown for one refresh of the screen and the next one for two, but deltaTime is the same for both of them:
+	// the hand almost stands, then jumps. So my points wait here for the next two to get the right time and place.
+	// The first ones are already in the ring, they are the neighbours for the waiting ones
+	private const int maxRaw = 12;
+	private const int waiting = 2;
+	// a resting hand trembles in 3 mm on the wall, there it keeps its own time
+	private const float still = 0.003f;
+	private int rawCount;
+	private int rawDone;
+	private Vector4[] rawPoints = new Vector4[maxRaw];
+	private Vector3[] rawAngles = new Vector3[maxRaw];
+	private float[] rawSteps = new float[maxRaw];
+	private bool[] rawStarts = new bool[maxRaw];
+	private bool[] rawUneven = new bool[maxRaw];
+	// this frame was shown for a wrong time
+	private bool uneven;
+	// In such a frame the pickup gets the place of the hand about three quarters of a frame later than its angle
+	private const float placeDelay = 0.75f;
+	private Vector3 lastTurn;
+	private Vector3[] rawHits = new Vector3[maxRaw];
+	private Vector4[] rawShotPoses = new Vector4[maxRaw];
+	private Vector4[] rawShotTurns = new Vector4[maxRaw];
+	// a point was made in this frame
 	private bool fresh;
 	private float trigger;
 	private float sincePoint;
@@ -106,14 +136,47 @@ public class Spray : UdonSharpBehaviour
 	private float silence;
 
 	private Color sentColor;
-	private float sentGrain;
+	private Vector4 sentStyle;
+	private float sentWidth;
 	private float sentSize;
 	private float nextSync;
 
 	public float dist => pickup.transform.localScale.x * 15;
-	public float gr => grainMode;
+	public float coneWidth => width;
 	public bool isCurrentRight => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Right;
 	public bool isCurrentLeft => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Left;
+
+	// The radius of the center of the menu, the panel itself is 1. The figures begin further
+	private const float hub = 0.305f;
+	private const float ringStart = 0.39f;
+	// a half of the empty place between two figures
+	private const float gap = 0.05f;
+	// nothing changes near the middle of a zone, then the effect grows up to the last angle
+	private const float stableAngle = 4;
+	private const float lastAngle = 22;
+	// the size grows between these two distances
+	private const float sizeStart = 0.43f;
+	private const float sizeEnd = 0.93f;
+	// How far the stick is pushed to open a menu and how close to the middle it returns to close it
+	[SerializeField] private float menuPush = 0.4f;
+	[SerializeField] private float menuClose = 0.04f;
+	private float lookSide;
+	private float lookUp;
+	private bool menuOpen;
+	private bool menuPressed;
+	// the trigger was pressed in the center and is still held
+	private bool coneHeld;
+	// where the row of the samples begins: the nearest one, the softest
+	private Vector3 menuOrigin;
+	private float menuRow;
+	// where the cursor was left
+	private Vector2 menuPoint;
+	// -1 is the gradient, then the figures clockwise from the top
+	private int zone = -1;
+	private int modes;
+	// one for the center and all the figures: the hand can not jump to another depth
+	private float softness = 1;
+	private float cone = 0.6f;
 
 	private VRCPlayerApi localPlayer;
 	[SerializeField]
@@ -161,19 +224,31 @@ public class Spray : UdonSharpBehaviour
 			// A walking player is moved by the physics: two steps in one frame, none in the next one.
 			// So the time has to be of the physics too, or the paint gets dark and bright spots
 			if (localPlayer.GetVelocity().sqrMagnitude > 0.01f) step = physicsStep;
+			// the physics makes one step for every refresh of the screen
+			float refresh = Time.fixedDeltaTime * rate;
+			bool wasUneven = uneven;
+			uneven = step > refresh * 1.25f || step > refresh * 0.8f && Mathf.Abs(physicsStep - refresh) > refresh * 0.1f;
+			var newTurn = coneRot;
+			if (wasMine && (uneven || wasUneven))
+			{
+				coneRot = LerpAngles(coneRot, lastTurn, placeDelay);
+				// the nozzle stays where it is
+				conePos += (Forward(newTurn) - Forward(coneRot)) * 0.07f;
+			}
+			lastTurn = newTurn;
 			Record(step, fromPos, fromRot);
-			// my points are painted at once, and the rest of the previous painter too
-			head = newest;
 			paint = color;
 			paint.a = trigger * trigger;
 			Sync();
 		}
 		else
 		{
+			if (menuOpen) CloseMenu();
 			if (active)
 			{
 				// the spray was dropped in the middle of a stroke
-				AddMine(fromPos, fromRot, 0, sincePoint + step, false);
+				AddRaw(fromPos, fromRot, 0, sincePoint + step, false);
+				CleanRaw();
 				head = newest;
 			}
 			Play(step);
@@ -206,13 +281,14 @@ public class Spray : UdonSharpBehaviour
 		size = scale;
 	}
 
-	// The color, the grain and the shape of the spray itself. The paint goes by events
+	// The color, the style and the size of the spray itself. The paint goes by events
 	private void Sync()
 	{
 		if (Time.time < nextSync) return;
-		if (color == sentColor && grainMode == sentGrain && size == sentSize) return;
+		if (color == sentColor && style == sentStyle && width == sentWidth && size == sentSize) return;
 		sentColor = color;
-		sentGrain = grainMode;
+		sentStyle = style;
+		sentWidth = width;
 		sentSize = size;
 		nextSync = Time.time + 0.1f;
 		RequestSerialization();
@@ -226,12 +302,12 @@ public class Spray : UdonSharpBehaviour
 		{
 			if (trigger == 0) return;
 			// the stroke begins in the last frame, the time before it is a pause
-			AddMine(fromPos, fromRot, 0, sincePoint - step, true);
+			AddRaw(fromPos, fromRot, 0, sincePoint - step, true);
 			sincePoint = step;
 		}
 		if (trigger > 0 && sincePoint < minStep) return;
 		// zero ends the stroke
-		AddMine(conePos, coneRot, trigger, Mathf.Max(sincePoint, 0.01f), false);
+		AddRaw(conePos, coneRot, trigger, Mathf.Max(sincePoint, 0.01f), false);
 		sincePoint = 0;
 	}
 
@@ -247,15 +323,141 @@ public class Spray : UdonSharpBehaviour
 		return (ushort)Mathf.RoundToInt(Mathf.Clamp01(value) * max);
 	}
 
-	private void AddMine(Vector3 pos, Vector3 rot, float power, float step, bool start)
+	private void AddRaw(Vector3 pos, Vector3 rot, float power, float step, bool start)
 	{
 		if (start)
 		{
 			var c = color;
-			brush = new float[] { c.r, c.g, c.b, dist, grainMode };
+			brush = new float[] { c.r, c.g, c.b, dist, style.x, style.y, style.z, style.w, width };
 			AddBrush(brush);
 			sincePack = 0;
 		}
+		int i = rawCount++;
+		Vector4 point = pos;
+		point.w = power;
+		rawPoints[i] = point;
+		rawAngles[i] = rot;
+		rawSteps[i] = step;
+		rawStarts[i] = start;
+		rawUneven[i] = uneven;
+		rawHits[i] = Hit(pos, Forward(rot), dist);
+		fresh = true;
+		active = start || power > 0;
+	}
+
+	// Gives the points that have waited enough to the ring and to the network
+	private void CleanRaw()
+	{
+		if (rawCount == 0) return;
+
+		while (rawDone < rawCount && (!active || rawDone + waiting < rawCount))
+		{
+			AddMine(rawDone, SmoothStep(rawDone));
+			rawDone++;
+		}
+
+		if (!active)
+		{
+			rawCount = 0;
+			rawDone = 0;
+			return;
+		}
+		// three old ones are enough
+		int extra = rawDone - 3;
+		if (extra <= 0) return;
+		for (int i = extra; i < rawCount; i++) MoveRaw(i, i - extra);
+		rawCount -= extra;
+		rawDone -= extra;
+	}
+
+	private void MoveRaw(int from, int to)
+	{
+		rawPoints[to] = rawPoints[from];
+		rawAngles[to] = rawAngles[from];
+		rawSteps[to] = rawSteps[from];
+		rawStarts[to] = rawStarts[from];
+		rawUneven[to] = rawUneven[from];
+		rawHits[to] = rawHits[from];
+		rawShotPoses[to] = rawShotPoses[from];
+		rawShotTurns[to] = rawShotTurns[from];
+	}
+
+	// The time of a frame does not fit the time of the hand in it. The way does: the speed of a hand
+	// can not change much in a few frames, so they share their time by the way of each one
+	private float SmoothStep(int at)
+	{
+		if (rawStarts[at]) return rawSteps[at];
+		float time = 0;
+		float way = 0;
+		float own = 0;
+		for (int i = Mathf.Max(at - 2, 1); i <= at + 2 && i < rawCount; i++)
+		{
+			if (rawStarts[i])
+			{
+				time = 0;
+				way = 0;
+				continue;
+			}
+			float length = RawLength(i);
+			if (i == at) own = length;
+			time += rawSteps[i];
+			way += length;
+		}
+		return time * own / way;
+	}
+
+	// Even frames give a right hand, there is nothing to repair
+	private bool CanSmooth(int i)
+	{
+		if (i < 2 || i + 2 >= rawCount || rawStarts[i] || rawStarts[i - 1]) return false;
+		return rawUneven[i - 1] || rawUneven[i] || rawUneven[i + 1];
+	}
+
+	private float RawLength(int i)
+	{
+		return (rawHits[i] - rawHits[i - 1]).magnitude + still;
+	}
+
+	// How much the point at the time t gives to the cubic curve at the time 0, the others are its other points
+	private float CurveWeight(float t, float t1, float t2, float t3)
+	{
+		return -t1 * t2 * t3 / ((t - t1) * (t - t2) * (t - t3));
+	}
+
+	// the shortest turn from a to b
+	private Vector3 Turned(Vector3 a, Vector3 b)
+	{
+		return new Vector3(Mathf.Repeat(b.x - a.x + Mathf.PI, Mathf.PI * 2) - Mathf.PI, Mathf.Repeat(b.y - a.y + Mathf.PI, Mathf.PI * 2) - Mathf.PI, 0);
+	}
+
+	private void AddMine(int raw, float step)
+	{
+		Vector3 pos = rawPoints[raw];
+		var rot = rawAngles[raw];
+		if (CanSmooth(raw))
+		{
+			// a half of the way to the curve through the neighbours, their time is the way between them
+			float after = RawLength(raw + 1);
+			float before = -RawLength(raw);
+			float after2 = after + RawLength(raw + 2);
+			float before2 = before - RawLength(raw - 1);
+			float a = 0.5f * CurveWeight(before2, before, after, after2);
+			float b = 0.5f * CurveWeight(before, before2, after, after2);
+			float c = 0.5f * CurveWeight(after, before2, before, after2);
+			float d = 0.5f * CurveWeight(after2, before2, before, after);
+			Vector3 p = rawPoints[raw - 2];
+			var move = (p - pos) * a;
+			p = rawPoints[raw - 1];
+			move += (p - pos) * b;
+			p = rawPoints[raw + 1];
+			move += (p - pos) * c;
+			p = rawPoints[raw + 2];
+			move += (p - pos) * d;
+			var turned = Turned(rot, rawAngles[raw - 2]) * a + Turned(rot, rawAngles[raw - 1]) * b + Turned(rot, rawAngles[raw + 1]) * c + Turned(rot, rawAngles[raw + 2]) * d;
+			pos += move;
+			rot += turned;
+		}
+		bool start = rawStarts[raw];
 
 		// 24 meters around the canvas with a step of 0.4 mm, up to half a second
 		int i = packed * pointSize;
@@ -264,15 +466,15 @@ public class Spray : UdonSharpBehaviour
 		packet[i + 2] = Round((pos.z + 24) / 24, 65535);
 		packet[i + 3] = Round(Mathf.Repeat(rot.x / (Mathf.PI * 2), 1), 65535);
 		packet[i + 4] = Round(Mathf.Repeat(rot.y / (Mathf.PI * 2), 1), 65535);
-		int last = Mathf.RoundToInt(power * 32767);
+		int last = Mathf.RoundToInt(rawPoints[raw].w * 32767);
 		packet[i + 5] = (ushort)(start ? 32768 : last);
 		packet[i + 6] = Round(step / 15, 65535);
 		AddPoint(newest + 1, packet, i);
-		fresh = true;
+		shotPoses[newest & mask] = rawShotPoses[raw];
+		shotTurns[newest & mask] = rawShotTurns[raw];
 		packed++;
 
-		active = start || last > 0;
-		if (active && packed < maxPack && sincePack < packStep) return;
+		if ((start || last > 0) && packed < maxPack && sincePack < packStep) return;
 
 		var data = new ushort[packed * pointSize];
 		System.Array.Copy(packet, data, data.Length);
@@ -287,7 +489,8 @@ public class Spray : UdonSharpBehaviour
 		stroke = (stroke + 1) & strokeMask;
 		strokeColors[stroke] = new Vector4(values[0], values[1], values[2], 1);
 		strokeDists[stroke] = values[3];
-		strokeGrains[stroke] = values[4];
+		strokeStyles[stroke] = new Vector4(values[4], values[5], values[6], values[7]);
+		strokeWidths[stroke] = values[8];
 	}
 
 	private void AddPoint(int at, ushort[] data, int i)
@@ -296,13 +499,19 @@ public class Spray : UdonSharpBehaviour
 		int last = data[i + 5];
 		var pos = new Vector4(data[i] * (24 / 65535f) - 12, data[i + 1] * (24 / 65535f) - 7.5f, data[i + 2] * (24 / 65535f) - 24, (last & 32767) / 32767f);
 		var rot = new Vector4(data[i + 3] * (Mathf.PI * 2 / 65535f), data[i + 4] * (Mathf.PI * 2 / 65535f), 0, 0);
+		hits[n] = Hit(pos, Forward(rot), strokeDists[stroke]);
+		Store(at, pos, rot, data[i + 6] * (15 / 65535f), last >= 32768);
+	}
+
+	private void Store(int at, Vector4 pos, Vector4 rot, float step, bool start)
+	{
+		int n = at & mask;
 		numbers[n] = at;
-		steps[n] = data[i + 6] * (15 / 65535f);
+		steps[n] = step;
 		points[n] = pos;
 		angles[n] = rot;
-		starts[n] = last >= 32768;
+		starts[n] = start;
 		strokes[n] = stroke;
-		hits[n] = Hit(pos, Forward(rot), strokeDists[stroke]);
 		newest = at;
 	}
 
@@ -406,13 +615,12 @@ public class Spray : UdonSharpBehaviour
 		return Has(at) && !starts[at & mask] && Has(at - 1);
 	}
 
-	// Every hand has two stencil cameras that work in turn. The preview and the mark look through the shot of this frame,
-	// and the canvas through the shot of the last one: it is still whole in the texture of the other camera
+	// Every hand has eight stencil cameras, one of them works in a frame. Each point keeps its own shot:
+	// a piece is painted a few frames later, but through the stencil as it was in the frame of the piece
 	private Camera handCamera;
 	private bool shooting;
-	private int side;
-	private Vector4 lastShotPos;
-	private Vector4 lastShotRot;
+	private bool shotTaken;
+	private int turn;
 
 	private void Shoot()
 	{
@@ -420,32 +628,38 @@ public class Spray : UdonSharpBehaviour
 		shooting = mine;
 		if (!mine) return;
 
-		side = 1 - side;
-		int number = (pickup.currentHand == VRC_Pickup.PickupHand.Right ? 0 : 2) + side;
+		// a shot that belongs to a point must stay
+		int count = handCameras.Length / 2;
+		if (shotTaken) turn = (turn + 1) % count;
+		int number = (pickup.currentHand == VRC_Pickup.PickupHand.Right ? 0 : count) + turn;
 		handCamera = handCameras[number];
 		handCamera.enabled = true;
 
-		Aim(handCamera, conePos, coneRot, active && Has(drawn) ? hits[drawn & mask] : lastHit, dist);
+		int from = Mathf.Max(rawCount - (fresh ? 2 : 1), 0);
+		Aim(handCamera, conePos, coneRot, rawCount > 0 ? rawHits[from] : lastHit, dist, width);
 		lastHit = Hit(conePos, Forward(coneRot), dist);
-		lastShotPos = shotPos;
-		lastShotRot = shotRot;
 		shotPos = aimPos;
 		shotPos.w = slots + number;
 		shotRot = aimRot;
+		shotTaken = fresh;
+		if (!fresh) return;
+		rawShotPoses[rawCount - 1] = shotPos;
+		rawShotTurns[rawCount - 1] = shotRot;
 	}
 
 	private Vector4 aimPos;
 	private Vector4 aimRot;
 
 	// A stencil camera stands in the nozzle and sees a whole piece of a stroke: it looks between the wall point
-	// where the piece begins and the one where it ends, its view is the cone of the spray (28 degrees) plus
+	// where the piece begins and the one where it ends, its view is the cone of the spray plus
 	// the angle between them. The piece lies on the diagonal of the frame, so the view can be narrower
-	private void Aim(Camera camera, Vector3 pos, Vector3 rot, Vector3 from, float reach)
+	private void Aim(Camera camera, Vector3 pos, Vector3 rot, Vector3 from, float reach, float wide)
 	{
 		var forward = Forward(rot);
 		var nozzle = pos + forward * 0.07f;
 		var toFrom = (from - nozzle).normalized;
-		float view = Mathf.Min(28 + Vector3.Angle(toFrom, forward) * 0.9f, 140);
+		// 4 more degrees because the point may still be moved a bit
+		float view = Mathf.Min(4 + Mathf.Atan(0.25f * wide) * 2 * Mathf.Rad2Deg + Vector3.Angle(toFrom, forward) * 0.9f, 140);
 		var look = (toFrom + forward).normalized;
 		var up = (forward - toFrom).normalized;
 		up += Vector3.Cross(look, up);
@@ -461,6 +675,12 @@ public class Spray : UdonSharpBehaviour
 	// Gives the pieces of the strokes to the workers. Called by Graffiti after all the sprays are updated
 	public void Draw()
 	{
+		if (mine)
+		{
+			// my points are painted at once, and the rest of the previous painter too
+			CleanRaw();
+			head = newest;
+		}
 		if (drawn >= newest && !active) return;
 
 		int count = system.canvasCount;
@@ -474,16 +694,15 @@ public class Spray : UdonSharpBehaviour
 				// the curve needs one more point, but does not wait for it forever
 				if (next == newest && points[n].w > 0 && silence < 30) break;
 				bool my = mine && next >= myFirst;
-				if (my && fresh && next == newest) break;
 				if (count == slots) break;
 				// two colors of one spray would be mixed in one frame, so the second one waits
 				if (color != -1 && color != strokes[n]) break;
 				color = strokes[n];
-				if (my) Piece(canvas, count, next, lastShotPos, lastShotRot);
+				if (my) Piece(canvas, count, next, shotPoses[n], shotTurns[n]);
 				else
 				{
 					// every slot has its own stencil camera, it takes the shot of this piece right before the canvas
-					Aim(slotCameras[count], points[n], angles[n], hits[drawn & mask], strokeDists[color]);
+					Aim(slotCameras[count], points[n], angles[n], hits[drawn & mask], strokeDists[color], strokeWidths[color]);
 					aimPos.w = count;
 					Piece(canvas, count, next, aimPos, aimRot);
 				}
@@ -498,10 +717,19 @@ public class Spray : UdonSharpBehaviour
 		if (mine)
 		{
 			count = system.previewCount;
+			// the waiting points are shown too, they are in the ring only for this
+			int real = newest;
+			for (int i = rawDone; i < rawCount; i++)
+			{
+				Store(newest + 1, rawPoints[i], rawAngles[i], rawSteps[i], rawStarts[i]);
+				shotPoses[newest & mask] = rawShotPoses[i];
+				shotTurns[newest & mask] = rawShotTurns[i];
+			}
 			for (int i = drawn + 1; i <= newest && count < slots; i++)
 				if (Joined(i))
 				{
-					Piece(preview, count, i, shotPos, shotRot);
+					bool my = i >= myFirst;
+					Piece(preview, count, i, my ? shotPoses[i & mask] : shotPos, my ? shotTurns[i & mask] : shotRot);
 					count++;
 				}
 			if (active && sincePoint > 0 && count < slots)
@@ -509,6 +737,7 @@ public class Spray : UdonSharpBehaviour
 				Piece(preview, count, newest + 1, shotPos, shotRot);
 				count++;
 			}
+			newest = real;
 			system.previewCount = count;
 		}
 	}
@@ -553,11 +782,12 @@ public class Spray : UdonSharpBehaviour
 			r2.z = steps[(at + 1) & mask];
 		}
 		r0.w = strokeDists[k];
-		r1.w = strokeGrains[k] * 2;
+		r1.w = strokeWidths[k];
 		r2.w = at & 4095;
 		// the numbers of the drops must differ between the sprays
 		r3.z = index;
 		Put(to, slot, p0, p1, p2, p3, r0, r1, r2, r3, strokeColors[k], cameraPos, cameraRot);
+		to[11][slot] = strokeStyles[k];
 	}
 
 	// What is in the angles is written in the shader
@@ -605,14 +835,9 @@ public class Spray : UdonSharpBehaviour
 				return 0;
 			}
 
-			if (grainChanger.activeSelf)
+			if (menuOpen)
 			{
-				grain.transform.position = sprayHead.position + pickup.transform.forward * 0.3f * grainChanger.transform.localScale.x;
-				grain.transform.localPosition = new Vector3(Mathf.Abs(grain.transform.localPosition.x) > 0.15 ? Mathf.Clamp(grain.transform.localPosition.x, -0.75f, 0.75f) : 0, 0, 0);
-				grainMode = grain.transform.localPosition.x;
-				grainMode = Mathf.Max(0, Mathf.Abs(grainMode) - 0.15f) * (grainMode > 0 ? 4 : -4);
-				grainView.sprite = grainMode < 0 ? stars : grainMode > 0 ? circles : gradient;
-				grain.transform.localScale = Vector3.one * (grainMode == 0 ? 0.1f : Mathf.Abs(grainMode / 25));
+				MoveMenu();
 				return 0;
 			}
 		}
@@ -624,6 +849,7 @@ public class Spray : UdonSharpBehaviour
 	{
 		colorPickMaterial.SetColor("_MyCol", color);
 		sprayMaterial.SetColor("_Color", color);
+		ReadStyle();
 		if (pickup.IsHeld) return;
 		pickup.transform.localScale = Vector3.one * size;
 	}
@@ -649,11 +875,29 @@ public class Spray : UdonSharpBehaviour
 		}
 	}
 
+	public override void InputLookHorizontal(float value, UdonInputEventArgs args)
+	{
+		if (args.handType == HandType.LEFT) return;
+		lookSide = value;
+		TryClose();
+	}
+
+	// Only a released stick closes the menus: it is hard to hold it far and to move the hand
+	private void TryClose()
+	{
+		if (Mathf.Abs(lookUp) > menuClose || Mathf.Abs(lookSide) > menuClose) return;
+		if (colorPicker.activeSelf) colorPicker.SetActive(false);
+		if (menuOpen) CloseMenu();
+	}
+
 	public override void InputLookVertical(float value, UdonInputEventArgs args)
 	{
 		if (!localPlayer.IsUserInVR()) return;
 
 		if (args.handType == HandType.LEFT) return;
+
+		lookUp = value;
+		TryClose();
 
 		if (!pickup.IsHeld) return;
 
@@ -661,46 +905,147 @@ public class Spray : UdonSharpBehaviour
 
 		if (pickup.currentHand == VRC_Pickup.PickupHand.Left) return;
 
+		// one menu does not turn into another one, and a turn of the player is not a menu
+		if (colorPicker.activeSelf || menuOpen) return;
+		if (Mathf.Abs(value) < menuPush || Mathf.Abs(value) < Mathf.Abs(lookSide)) return;
 
-		if (value > 0.8)
+		if (value > 0) OpenColorPicker();
+		else OpenMenu();
+	}
+
+	private void OpenColorPicker()
+	{
+		colorPicker.SetActive(true);
+		ResizeColorPicker();
+		colorPicker.transform.position = sprayHead.position + pickup.transform.forward * 0.3f * colorPicker.transform.localScale.x;
+		colorPicker.transform.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
+		var pos = new Vector3(color.linear.r, color.linear.g, color.linear.b);
+		if (pos.x > 1.1f || pos.y > 1.1f || pos.z > 1.1) pos = (pos - Vector3.one) * 1.2f;
+		colorPick.transform.localPosition = pos;
+		colorPicker.transform.position += colorPicker.transform.position - colorPick.transform.position;
+		pos = colorPicker.transform.position;
+		colorPickerMaterial.SetVector("_MyPos", new Vector4(pos.x, pos.y, pos.z, colorPicker.transform.rotation.eulerAngles.y / 180f * 3.14159265358979f));
+		colorPickerMaterial.SetFloat("_MyScale", colorPicker.transform.localScale.x);
+		colorNeonMaterial.SetVector("_MyPos", new Vector4(pos.x, pos.y, pos.z, colorPicker.transform.rotation.eulerAngles.y / 180f * 3.14159265358979f));
+		colorNeonMaterial.SetFloat("_MyScale", colorPicker.transform.localScale.x);
+	}
+
+	// The panel appears so that the cursor is already at the current settings
+	private void OpenMenu()
+	{
+		float eye = localPlayer.GetAvatarEyeHeightAsMeters();
+		float scale = eye * menuMaterial.GetFloat("_Size");
+		menuRow = menuMaterial.GetFloat("_RowLength");
+		menu.localScale = Vector3.one * scale;
+		menu.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
+		menuOrigin = MenuCursor() - menu.rotation * new Vector3(menuPoint.x, menuPoint.y, (1 - softness) * menuRow) * scale;
+		menuMaterial.SetColor("_Color", color);
+		menuOpen = true;
+		// a trigger that is already pressed is not a click
+		menuPressed = true;
+		coneHeld = false;
+		MoveMenu();
+		menu.gameObject.SetActive(true);
+	}
+
+	private void CloseMenu()
+	{
+		menuOpen = false;
+		menu.gameObject.SetActive(false);
+	}
+
+	private Vector3 MenuCursor()
+	{
+		return sprayHead.position + pickup.transform.forward * 0.05f * localPlayer.GetAvatarEyeHeightAsMeters();
+	}
+
+	private void MoveMenu()
+	{
+		float scale = menu.localScale.x;
+		var forward = menu.forward;
+		var cursor = Quaternion.Inverse(menu.rotation) * (MenuCursor() - menuOrigin) / scale;
+		float z = cursor.z;
+		// the dot always follows the hand
+		var dot = new Vector2(cursor.x, cursor.y);
+		float r = dot.magnitude;
+
+		// clockwise from the top
+		float turn = Mathf.Atan2(dot.x, dot.y) * Mathf.Rad2Deg;
+		if (turn < 0) turn += 360;
+		// a zone is left only when the cursor has jumped over the empty place to another one
+		int now = zone;
+		int near = Mathf.Min((int)(turn / 60), 5);
+		float border = r * Mathf.Sin((30 - Mathf.Abs(turn - near * 60 - 30)) * Mathf.Deg2Rad);
+		if (r < hub) now = -1;
+		else if (r > ringStart && border > gap) now = near;
+		zone = now;
+
+		// Behind an end the row goes together with the hand, so the way back works at once
+		float place = Mathf.Clamp(z, 0, menuRow);
+		menuOrigin += forward * (z - place) * scale;
+		z = place;
+		softness = 1 - z / menuRow;
+		menu.position = menuOrigin + forward * z * scale;
+
+		float pull = Input.GetAxis("Oculus_CrossPlatform_SecondaryIndexTrigger");
+		bool pressed = pull > (menuPressed ? 0.4f : 0.6f);
+		bool click = pressed && !menuPressed;
+		menuPressed = pressed;
+		if (click && zone >= 0) modes ^= 1 << zone;
+		coneHeld = zone < 0 && pressed && (coneHeld || click);
+		if (coneHeld && r > 0.05f) cone = turn / 360;
+
+		// The ring stops where the settings end, the dot shows how far the hand is from the next zone
+		float angle = 0;
+		if (zone < 0) menuPoint = Around(turn, Mathf.Min(r, hub - 0.04f));
+		else
 		{
-			if (colorPicker.activeSelf) return;
-			grainChanger.SetActive(false);
-			colorPicker.SetActive(true);
-			ResizeColorPicker();
-			colorPicker.transform.position = sprayHead.position + pickup.transform.forward * 0.3f * colorPicker.transform.localScale.x;
-			colorPicker.transform.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
-			var pos = new Vector3(color.linear.r, color.linear.g, color.linear.b);
-			if (pos.x > 1.1f || pos.y > 1.1f || pos.z > 1.1) pos = (pos - Vector3.one) * 1.2f;
-			colorPick.transform.localPosition = pos;
-			colorPicker.transform.position += colorPicker.transform.position - colorPick.transform.position;
-			pos = colorPicker.transform.position;
-			colorPickerMaterial.SetVector("_MyPos", new Vector4(pos.x, pos.y, pos.z, colorPicker.transform.rotation.eulerAngles.y / 180f * 3.14159265358979f));
-			colorPickerMaterial.SetFloat("_MyScale", colorPicker.transform.localScale.x);
-			colorNeonMaterial.SetVector("_MyPos", new Vector4(pos.x, pos.y, pos.z, colorPicker.transform.rotation.eulerAngles.y / 180f * 3.14159265358979f));
-			colorNeonMaterial.SetFloat("_MyScale", colorPicker.transform.localScale.x);
+			angle = Mathf.Clamp(Mathf.DeltaAngle(zone * 60 + 30, turn), -lastAngle, lastAngle);
+			r = Mathf.Clamp(r, sizeStart, sizeEnd);
+			menuPoint = Around(zone * 60 + 30 + angle, r);
 		}
-		else if (value < -0.8)
-		{
-			if (grainChanger.activeSelf) return;
-			colorPicker.SetActive(false);
-			grainChanger.SetActive(true);
-			var c = color;
-			c.a = 1;
-			grainView.color = c;
-			ResizeGrainChanger();
-			grainChanger.transform.position = sprayHead.position + pickup.transform.forward * 0.3f * grainChanger.transform.localScale.x;
-			grainChanger.transform.eulerAngles = new Vector3(0, pickup.transform.eulerAngles.y, 0);
-			grain.transform.localPosition = new Vector3(grainMode == 0f ? 0f : (Mathf.Abs(grainMode) / 4f + 0.15f) * Mathf.Sign(grainMode), 0f, 0f);
-			grainChanger.transform.position += grainChanger.transform.position - grain.transform.position;
-		}
-		else if (value > -0.2 && value < 0.2)
-		{
-			if (colorPicker.activeSelf)
-				colorPicker.SetActive(false);
-			if (grainChanger.activeSelf)
-				grainChanger.SetActive(false);
-		}
+		if (dot.magnitude > 1.3f) dot *= 1.3f / dot.magnitude;
+
+		// the size grows slowly near the center: small drops need more precision
+		float far = Mathf.Clamp01((r - sizeStart) / (sizeEnd - sizeStart));
+		float drop = 0.01f + 0.24f * far * far;
+		angle = Mathf.Sign(angle) * Mathf.Clamp01((Mathf.Abs(angle) - stableAngle) / (lastAngle - stableAngle));
+
+		menuMaterial.SetVector("_Cursor", new Vector4(menuPoint.x, menuPoint.y, zone, coneHeld ? 1 : 0));
+		menuMaterial.SetVector("_Brush", new Vector4(drop, angle, softness, modes));
+		menuMaterial.SetVector("_Cone", new Vector4(cone, dist * 0.7f, dot.x, dot.y));
+		menuMaterial.SetVector("_Nozzle", sprayHead.position);
+		menuMaterial.SetVector("_NozzleDir", pickup.transform.forward);
+
+		// the drops on the wall have the same size as in the menu
+		width = 0.25f + 1.25f * cone;
+		if (zone < 0) style = new Vector4(0, 0, softness, 0);
+		else style = new Vector4(drop * scale / dist, angle, softness, zone + 1 + (modes >> zone & 1) * 8);
+	}
+
+	// clockwise from the top
+	private Vector2 Around(float degrees, float r)
+	{
+		float angle = degrees * Mathf.Deg2Rad;
+		return new Vector2(Mathf.Sin(angle) * r, Mathf.Cos(angle) * r);
+	}
+
+	// The settings of another player go to my menu, so it opens at them when I take the spray
+	private void ReadStyle()
+	{
+		cone = (width - 0.25f) / 1.25f;
+		int kind = Mathf.RoundToInt(style.w);
+		zone = kind == 0 ? -1 : (kind & 7) - 1;
+		softness = style.z;
+		menuPoint = Vector2.zero;
+		if (zone < 0) return;
+
+		modes = modes & ~(1 << zone) | kind >> 3 << zone;
+		// the menu is made for the height of the eyes, and dist is 0.75 of it
+		float drop = style.x * 0.75f / menuMaterial.GetFloat("_Size");
+		float r = Mathf.Lerp(sizeStart, sizeEnd, Mathf.Sqrt(Mathf.Clamp01((drop - 0.01f) / 0.24f)));
+		float angle = style.y == 0 ? 0 : Mathf.Sign(style.y) * Mathf.Lerp(stableAngle, lastAngle, Mathf.Abs(style.y));
+		menuPoint = Around(zone * 60 + 30 + angle, r);
 	}
 
 	private void ResizeColorPicker()
@@ -711,12 +1056,6 @@ public class Spray : UdonSharpBehaviour
 		var lineRenderers = colorPicker.GetComponentsInChildren<LineRenderer>();
 		foreach (var lineRenderer in lineRenderers)
 			lineRenderer.widthMultiplier = size;
-	}
-
-	private void ResizeGrainChanger()
-	{
-		float size = pickup.currentPlayer.GetAvatarEyeHeightAsMeters() / 6;
-		grainChanger.transform.localScale = Vector3.one * size;
 	}
 
 	Vector3 Snap(Vector3 v)

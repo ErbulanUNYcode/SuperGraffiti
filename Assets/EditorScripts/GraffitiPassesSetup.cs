@@ -86,11 +86,12 @@ public static class GraffitiPassesSetup
 		var all = Object.FindObjectsOfType<Camera>(true);
 		var source = System.Array.Find(all, c => c.name == "Camera (0)" || c.name == "SlotCamera (0)");
 
+		var old = GameObject.Find("StencilCameras");
 		var parent = new GameObject("StencilCameras").transform;
 		Undo.RegisterCreatedObjectUndo(parent.gameObject, "Stencil cameras");
 		var graffiti = new SerializedObject(Object.FindObjectOfType<Graffiti>());
 		CreateCameras(graffiti.FindProperty("slotCameras"), source, parent, "SlotCamera", "Slots", 4);
-		CreateCameras(graffiti.FindProperty("handCameras"), source, parent, "HandCamera", "Hands", 2);
+		CreateCameras(graffiti.FindProperty("handCameras"), source, parent, "HandCamera", "Hands", 4);
 		graffiti.ApplyModifiedProperties();
 
 		// first the stencils, then the canvas
@@ -102,6 +103,7 @@ public static class GraffitiPassesSetup
 		foreach (var camera in all)
 			if (camera.name.StartsWith("Camera (") || camera.name.StartsWith("SlotCamera") || camera.name.StartsWith("HandCamera"))
 				Undo.DestroyObjectImmediate(camera.gameObject);
+		if (old != null) Undo.DestroyObjectImmediate(old);
 		for (int i = 0; i < 8; i++) AssetDatabase.DeleteAsset("Assets/Shaders/Trafaret/TR " + i + ".renderTexture");
 
 		EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
@@ -112,6 +114,11 @@ public static class GraffitiPassesSetup
 	private static void CreateCameras(SerializedProperty list, Camera source, Transform parent, string name, string texture, int side)
 	{
 		var shots = AssetDatabase.LoadAssetAtPath<RenderTexture>("Assets/Shaders/Trafaret/" + texture + ".renderTexture");
+		// 512 pixels for a shot
+		shots.Release();
+		shots.width = side * 512;
+		shots.height = side * 512;
+		EditorUtility.SetDirty(shots);
 		list.arraySize = side * side;
 		for (int i = 0; i < side * side; i++)
 		{

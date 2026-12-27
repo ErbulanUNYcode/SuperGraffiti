@@ -37,6 +37,8 @@ Shader "Graffiti/Mark"
 			{
 				int id = round(v.color.r*255);
 				float3 ver = v.vertex.xyz;
+				// w is the width of the cone
+				ver.xy *= _PrevPos[id].w;
 				if((id!=_PrevR && id!=_PrevL) || !ProjectZone(ver,_PrevPos[id].xyz,_PrevRot[id].xy,_PrevDist[id])) ver = 0;
 				return UnityObjectToClipPos(float4(ver,1));
 			}
@@ -74,9 +76,11 @@ Shader "Graffiti/Mark"
 				v2f o;
 				int id = round(v.color.r*255);
 				float3 ver = v.vertex.xyz;
+				ver.xy *= _Pos[id].w;
 				if((id!=_CurrentR && id!=_CurrentL) || !ProjectZone(ver,_Pos[id].xyz,_Rot[id].xy,_Dist[id])) ver = 0;
 				o.pos = UnityObjectToClipPos(float4(ver,1));
 				o.dif = ToCone(ver,_Pos[id].xyz,_Rot[id].xyz,_Dist[id]);
+				o.dif.xy /= max(_Pos[id].w,0.01);
 				o.stencil = ToShot(ver,_ShotPos[id].xyz,_ShotRot[id]);
 				o.shot = round(_ShotPos[id].w);
 				return o;
@@ -84,7 +88,7 @@ Shader "Graffiti/Mark"
 
 			float4 frag(v2f i) : SV_Target
 			{
-				clip(Density(i.dif,i.stencil,i.shot)-0.001);
+				clip(Density(i.dif,i.stencil,i.shot,1)-0.001);
 				return 1;
 			}
 			ENDCG

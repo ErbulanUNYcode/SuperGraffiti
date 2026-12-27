@@ -15,7 +15,7 @@ float4 _Pos[8];
 float4 _Rot[8];
 float _Dist[8];
 
-// Shots of the stencil cameras: 4x4 for the slots of the canvas and 2x2 for the hands of the player
+// Shots of the stencil cameras: 4x4 for the slots of the canvas and 4x4 for the hands of the player
 sampler2D _Slots;
 sampler2D _Hands;
 
@@ -73,19 +73,20 @@ float3 ToShot(float3 p,float3 cameraPos,float4 shot)
 	return dif;
 }
 
-// 0-15 are the slots, 16-19 are the hands
+// 0-15 are the slots, 16-31 are the hands
 float Stencil(uint shot,float2 uv)
 {
 	// a half of a pixel from the neighbours
 	uv = clamp(uv,0.5/512,1-0.5/512);
 	[branch] if(shot<16) return tex2Dlod(_Slots,float4((uv+float2(shot%4,shot/4))/4,0,0)).a;
 	shot -= 16;
-	return tex2Dlod(_Hands,float4((uv+float2(shot%2,shot/2))/2,0,0)).a;
+	return tex2Dlod(_Hands,float4((uv+float2(shot%4,shot/4))/4,0,0)).a;
 }
 
 // Paint density at a point of the cone, 0 outside of it.
-// stencil is the same point in the space of the stencil camera, see ToShot
-float Density(float3 dif,float3 stencil,uint shot)
+// stencil is the same point in the space of the stencil camera, see ToShot.
+// softness is how much of the spot the edge takes, 1 is the usual spray
+float Density(float3 dif,float3 stencil,uint shot,float softness)
 {
 	if(dif.z<=0 || dif.z+0.05<=abs(dif.x) || dif.z+0.05<=abs(dif.y)) return 0;
 	float2 r = dif.xy/dif.z;
@@ -94,7 +95,7 @@ float Density(float3 dif,float3 stencil,uint shot)
 	dif.xy *= 0.5;
 	float l = dot(dif,dif);
 	if(l>=1) return 0;
-	return pow((1-l)*(1-d),4)*(1-Stencil(shot,stencil.xy/max(stencil.z,0.001)+0.5));
+	return pow((1-l)*min((1-d)/softness,1),4)*(1-Stencil(shot,stencil.xy/max(stencil.z,0.001)+0.5));
 }
 
 #endif
