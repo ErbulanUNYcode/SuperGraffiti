@@ -161,6 +161,8 @@ public class Spray : UdonSharpBehaviour
 	// the reach of the paint is 0.75 of the height of the eyes, the scale of the spray is 0.025 of it, see Hold()
 	public float dist => pickup.transform.localScale.x * 30;
 	public float coneWidth => width;
+	// 0 is the gradient
+	public float figure => style.w;
 	public bool isCurrentRight => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Right;
 	public bool isCurrentLeft => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Left;
 

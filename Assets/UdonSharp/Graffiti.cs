@@ -146,7 +146,10 @@ public class Graffiti : UdonSharpBehaviour
 			Vector4 pos = s.conePos;
 			pos.w = s.coneWidth;
 			positions[i] = pos;
-			rotations[i] = s.coneRot;
+			Vector4 rot = s.coneRot;
+			// the sky throws the same figure
+			rot.w = s.figure;
+			rotations[i] = rot;
 			colors[i] = s.paint;
 			shotPositions[i] = s.shotPos;
 			shotRotations[i] = s.shotRot;

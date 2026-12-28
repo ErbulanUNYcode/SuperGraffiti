@@ -54,6 +54,7 @@ public static class SkyFluidSetup
 	}
 
 	private const int triangleCount = 1024;
+	private const int figureCount = 4096;
 
 	[MenuItem("Tools/Sky Fluid/Setup triangles")]
 	private static void SetupTriangles()
@@ -66,45 +67,56 @@ public static class SkyFluidSetup
 		AssetDatabase.CreateAsset(sim, folder + "SkyParticlesSim.mat");
 
 		// two pixels for a particle, the same size is in SkyParticles.cginc. A place on the sky needs whole floats
-		var state = new CustomRenderTexture(64, 32, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
-		{
-			filterMode = FilterMode.Point,
-			doubleBuffered = true,
-			material = sim,
-			shaderPass = 0,
-			initializationMode = CustomRenderTextureUpdateMode.OnLoad,
-			initializationColor = Color.clear,
-			updateMode = CustomRenderTextureUpdateMode.Realtime
-		};
-		AssetDatabase.CreateAsset(state, folder + "SkyParticles.asset");
+		var state = CreateState("SkyParticles", 64, 32, sim, 0);
 
 		var material = new Material(Shader.Find("Graffiti/SkyParticles"));
 		material.SetTexture("_State", state);
 		material.SetTexture("_Sky", color);
 		AssetDatabase.CreateAsset(material, folder + "SkyParticles.mat");
 
-		var old = GameObject.Find("SkyTriangles");
+		CreateObject("SkyTriangles", CreateTriangles("SkyTriangles", triangleCount), material);
+	}
+
+	private static CustomRenderTexture CreateState(string name, int width, int height, Material material, int pass)
+	{
+		var state = new CustomRenderTexture(width, height, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+		{
+			filterMode = FilterMode.Point,
+			doubleBuffered = true,
+			material = material,
+			shaderPass = pass,
+			initializationMode = CustomRenderTextureUpdateMode.OnLoad,
+			initializationColor = Color.clear,
+			updateMode = CustomRenderTextureUpdateMode.Realtime
+		};
+		AssetDatabase.CreateAsset(state, folder + name + ".asset");
+		return state;
+	}
+
+	private static void CreateObject(string name, Mesh mesh, Material material)
+	{
+		var old = GameObject.Find(name);
 		if (old != null) Undo.DestroyObjectImmediate(old);
-		var triangles = new GameObject("SkyTriangles", typeof(MeshFilter), typeof(MeshRenderer));
-		triangles.GetComponent<MeshFilter>().sharedMesh = CreateTriangles();
-		var renderer = triangles.GetComponent<MeshRenderer>();
+		var created = new GameObject(name, typeof(MeshFilter), typeof(MeshRenderer));
+		created.GetComponent<MeshFilter>().sharedMesh = mesh;
+		var renderer = created.GetComponent<MeshRenderer>();
 		renderer.sharedMaterial = material;
 		renderer.shadowCastingMode = ShadowCastingMode.Off;
 		renderer.receiveShadows = false;
 		renderer.lightProbeUsage = LightProbeUsage.Off;
 		renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
-		Undo.RegisterCreatedObjectUndo(triangles, "Sky triangles");
+		Undo.RegisterCreatedObjectUndo(created, name);
 
 		AssetDatabase.SaveAssets();
 		EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
-		Debug.Log("Sky triangles: ready");
+		Debug.Log(name + ": ready");
 	}
 
 	// A vertex is one whole number: 2 bits for the corner, the rest is the number of the particle
-	private static Mesh CreateTriangles()
+	private static Mesh CreateTriangles(string name, int count)
 	{
-		var vertices = new uint[triangleCount * 3];
-		var indices = new ushort[triangleCount * 3];
+		var vertices = new uint[count * 3];
+		var indices = new ushort[count * 3];
 		for (int i = 0; i < vertices.Length; i++)
 		{
 			vertices[i] = (uint)(i / 3 << 2 | i % 3);
@@ -121,8 +133,23 @@ public static class SkyFluidSetup
 		var part = new SubMeshDescriptor(0, indices.Length) { bounds = bounds, vertexCount = vertices.Length };
 		mesh.SetSubMesh(0, part, MeshUpdateFlags.DontRecalculateBounds);
 		mesh.bounds = bounds;
-		AssetDatabase.CreateAsset(mesh, folder + "SkyTriangles.asset");
+		AssetDatabase.CreateAsset(mesh, folder + name + ".asset");
 		return mesh;
+	}
+
+	// The figures from the paint, one triangle for each
+	[MenuItem("Tools/Sky Fluid/Setup figures")]
+	private static void SetupFigures()
+	{
+		var sim = AssetDatabase.LoadAssetAtPath<Material>(folder + "SkyFluidSim.mat");
+		var state = CreateState("SkyDrops", 48, figureCount / 16 + 1, sim, 2);
+
+		var material = new Material(Shader.Find("Graffiti/SkyDrops"));
+		material.SetTexture("_State", state);
+		material.SetTexture("_Shapes", AssetDatabase.LoadAssetAtPath<Material>("Assets/Shaders/1/R.mat").GetTexture("_Shapes"));
+		AssetDatabase.CreateAsset(material, folder + "SkyDrops.mat");
+
+		CreateObject("SkyDrops", CreateTriangles("SkyDropsMesh", figureCount), material);
 	}
 
 	private static double testStart;
