@@ -29,15 +29,16 @@ Material:
         m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
-    - _Ambient: 0.07
+    - _Ambient: 0.084
     - _Burst: 0.004
     - _Calm: 0.25
     - _Fade: 0.045
-    - _Flow: 60
-    - _Push: 0.3
+    - _Flow: 48
+    - _PaintRadius: 0.0675
+    - _Push: 0.45
     - _Radius: 0.075
     m_Colors:
-    - _ColA: {r: 0.09999997, g: 0.12999997, b: 0.21999997, a: 1}
-    - _ColB: {r: 0.23999995, g: 0.12999997, b: 0.33999997, a: 1}
-    - _ColC: {r: 0.079999976, g: 0.27999997, b: 0.32999998, a: 1}
+    - _ColA: {r: 0.084, g: 0.123, b: 0.242, a: 1}
+    - _ColB: {r: 0.242, g: 0.097, b: 0.374, a: 1}
+    - _ColC: {r: 0.033, g: 0.297, b: 0.363, a: 1}
   m_BuildTextureStacks: []

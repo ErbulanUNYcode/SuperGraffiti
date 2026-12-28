@@ -35,8 +35,6 @@ public class Graffiti : UdonSharpBehaviour
 
 	private Vector4[] skip;
 
-	[SerializeField] private MeshRenderer meshRenderer;
-	[SerializeField] private MeshRenderer markMeshRenderer;
 	[SerializeField] private MeshRenderer previewRenderer;
 	[SerializeField] private Camera paintCamera;
 	[SerializeField] private Camera markCamera;
@@ -46,12 +44,19 @@ public class Graffiti : UdonSharpBehaviour
 	private int lastRight = -1;
 	private int lastLeft = -1;
 	private bool contOneFrame = true;
+	private bool clearing = true;
 	private void Start()
 	{
 		var cam = VRCCameraSettings.ScreenCamera;
 		var layers = cam.CullingMask;
 		layers.value &= ~(1 << 25);
 		cam.CullingMask = layers;
+		// the textures may keep some garbage, so the first frame of the cameras clears them
+		paintCamera.clearFlags = CameraClearFlags.SolidColor;
+		paintCamera.backgroundColor = Color.clear;
+		markCamera.clearFlags = CameraClearFlags.SolidColor;
+		markCamera.backgroundColor = Color.clear;
+
 		int count = sprays.Length;
 		positions = new Vector4[count];
 		lastPositions = new Vector4[count];
@@ -102,8 +107,12 @@ public class Graffiti : UdonSharpBehaviour
 			contOneFrame = false;
 			return;
 		}
-		meshRenderer.enabled = false;
-		markMeshRenderer.enabled = false;
+		if (clearing)
+		{
+			clearing = false;
+			paintCamera.clearFlags = CameraClearFlags.Nothing;
+			markCamera.clearFlags = CameraClearFlags.Nothing;
+		}
 
 		int currentRight = -1;
 		int currentLeft = -1;

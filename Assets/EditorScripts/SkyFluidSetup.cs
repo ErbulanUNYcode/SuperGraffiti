@@ -53,6 +53,78 @@ public static class SkyFluidSetup
 		return crt;
 	}
 
+	private const int triangleCount = 1024;
+
+	[MenuItem("Tools/Sky Fluid/Setup triangles")]
+	private static void SetupTriangles()
+	{
+		var velocity = AssetDatabase.LoadAssetAtPath<CustomRenderTexture>(folder + "SkyVelocity.asset");
+		var color = AssetDatabase.LoadAssetAtPath<CustomRenderTexture>(folder + "SkyColor.asset");
+
+		var sim = new Material(Shader.Find("CustomRenderTexture/SkyParticlesSim"));
+		sim.SetTexture("_Vel", velocity);
+		AssetDatabase.CreateAsset(sim, folder + "SkyParticlesSim.mat");
+
+		// two pixels for a particle, the same size is in SkyParticles.cginc. A place on the sky needs whole floats
+		var state = new CustomRenderTexture(64, 32, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+		{
+			filterMode = FilterMode.Point,
+			doubleBuffered = true,
+			material = sim,
+			shaderPass = 0,
+			initializationMode = CustomRenderTextureUpdateMode.OnLoad,
+			initializationColor = Color.clear,
+			updateMode = CustomRenderTextureUpdateMode.Realtime
+		};
+		AssetDatabase.CreateAsset(state, folder + "SkyParticles.asset");
+
+		var material = new Material(Shader.Find("Graffiti/SkyParticles"));
+		material.SetTexture("_State", state);
+		material.SetTexture("_Sky", color);
+		AssetDatabase.CreateAsset(material, folder + "SkyParticles.mat");
+
+		var old = GameObject.Find("SkyTriangles");
+		if (old != null) Undo.DestroyObjectImmediate(old);
+		var triangles = new GameObject("SkyTriangles", typeof(MeshFilter), typeof(MeshRenderer));
+		triangles.GetComponent<MeshFilter>().sharedMesh = CreateTriangles();
+		var renderer = triangles.GetComponent<MeshRenderer>();
+		renderer.sharedMaterial = material;
+		renderer.shadowCastingMode = ShadowCastingMode.Off;
+		renderer.receiveShadows = false;
+		renderer.lightProbeUsage = LightProbeUsage.Off;
+		renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+		Undo.RegisterCreatedObjectUndo(triangles, "Sky triangles");
+
+		AssetDatabase.SaveAssets();
+		EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
+		Debug.Log("Sky triangles: ready");
+	}
+
+	// A vertex is one whole number: 2 bits for the corner, the rest is the number of the particle
+	private static Mesh CreateTriangles()
+	{
+		var vertices = new uint[triangleCount * 3];
+		var indices = new ushort[triangleCount * 3];
+		for (int i = 0; i < vertices.Length; i++)
+		{
+			vertices[i] = (uint)(i / 3 << 2 | i % 3);
+			indices[i] = (ushort)i;
+		}
+		// the sky is seen from everywhere
+		var bounds = new Bounds(Vector3.zero, Vector3.one * 10000);
+		var mesh = new Mesh();
+		mesh.SetVertexBufferParams(vertices.Length, new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.UInt32, 1));
+		mesh.SetVertexBufferData(vertices, 0, 0, vertices.Length);
+		mesh.SetIndexBufferParams(indices.Length, IndexFormat.UInt16);
+		mesh.SetIndexBufferData(indices, 0, 0, indices.Length);
+		mesh.subMeshCount = 1;
+		var part = new SubMeshDescriptor(0, indices.Length) { bounds = bounds, vertexCount = vertices.Length };
+		mesh.SetSubMesh(0, part, MeshUpdateFlags.DontRecalculateBounds);
+		mesh.bounds = bounds;
+		AssetDatabase.CreateAsset(mesh, folder + "SkyTriangles.asset");
+		return mesh;
+	}
+
 	private static double testStart;
 
 	// рисует пробные мазки прямо в редакторе, без шлема

@@ -27,7 +27,7 @@ public class Spray : UdonSharpBehaviour
 	[UdonSynced] private float width = 1;
 	[SerializeField] private VRCPickup pickup;
 	[SerializeField] private Transform sprayHead;
-	[UdonSynced] private float size = 0.1f;
+	[UdonSynced] private float size = 0.025f;
 
 	// The menu of the drops, the same one for all the sprays
 	[SerializeField] private Transform menu;
@@ -124,6 +124,8 @@ public class Spray : UdonSharpBehaviour
 	private Quaternion itemRot = Quaternion.identity;
 	private Vector3 lastBodyPos;
 	private Quaternion lastBodyRot;
+	private Vector3 lastOriginPos;
+	private Quaternion lastOriginRot;
 	// the models of the spray, they stand where the paint comes from and not where the pickup is
 	private Transform can;
 	private Vector3 canPos;
@@ -156,7 +158,8 @@ public class Spray : UdonSharpBehaviour
 	private float sentSize;
 	private float nextSync;
 
-	public float dist => pickup.transform.localScale.x * 15;
+	// the reach of the paint is 0.75 of the height of the eyes, the scale of the spray is 0.025 of it, see Hold()
+	public float dist => pickup.transform.localScale.x * 30;
 	public float coneWidth => width;
 	public bool isCurrentRight => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Right;
 	public bool isCurrentLeft => pickup.IsHeld && pickup.currentPlayer == localPlayer && pickup.currentHand == VRC_Pickup.PickupHand.Left;
@@ -168,10 +171,11 @@ public class Spray : UdonSharpBehaviour
 	private const float gap = 0.05f;
 	// nothing changes near the middle of a zone, then the effect grows up to the last angle
 	private const float stableAngle = 4;
-	private const float lastAngle = 22;
+	// the radius of the ring of the cursor, it stops when it touches a line
+	private const float cursorRing = 0.04f;
 	// the size grows between these two distances
-	private const float sizeStart = 0.43f;
-	private const float sizeEnd = 0.93f;
+	private const float sizeStart = ringStart + cursorRing;
+	private const float sizeEnd = 1 - cursorRing;
 	// How far the stick is pushed to open a menu and how close to the middle it returns to close it
 	[SerializeField] private float menuPush = 0.4f;
 	[SerializeField] private float menuClose = 0.04f;
@@ -181,6 +185,16 @@ public class Spray : UdonSharpBehaviour
 	private bool menuPressed;
 	// the trigger was pressed in the center and is still held
 	private bool coneHeld;
+	// the turn of the hand while the cone is held, in degrees. It goes behind 0 and 360, the cone does not
+	private bool coneTurning;
+	private float coneTurn;
+	// -1 is the beginning, 1 is the end, 0 is between them
+	private int coneEnd;
+	private int depthEnd;
+	// how strong the controller answers
+	private const float zoneForce = 1;
+	private const float modeForce = 0.6f;
+	private const float stopForce = 0.3f;
 	// where the row of the samples begins: the nearest one, the softest
 	private Vector3 menuOrigin;
 	private float menuRow;
@@ -208,6 +222,7 @@ public class Spray : UdonSharpBehaviour
 		canRot = can.localRotation;
 		headPos = sprayHead.localPosition;
 		headRot = sprayHead.localRotation;
+		pickup.transform.localScale = Vector3.one * size;
 		if (!localPlayer.IsUserInVR()) pickup.enabled = false;
 	}
 
@@ -290,23 +305,30 @@ public class Spray : UdonSharpBehaviour
 		Shoot();
 	}
 
+	// The stick moves the origin of the playspace too, and this part has to stay, or the spray falls behind a walking player.
+	// The origin stands still when the player moves for real, and the hand already has that motion, so that part is taken away
 	private void Straighten(bool hasLast)
 	{
 		var body = localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.AvatarRoot);
+		var origin = localPlayer.GetTrackingData(VRCPlayerApi.TrackingDataType.Origin);
 		if (hasLast && Time.fixedTime - physicsTime < Time.fixedDeltaTime * 1.5f)
 		{
 			var back = lastBodyRot * Quaternion.Inverse(body.rotation);
+			var stick = origin.rotation * Quaternion.Inverse(lastOriginRot);
 			itemPos = back * (itemPos - body.position) + lastBodyPos;
-			itemRot = back * itemRot;
+			itemPos = stick * (itemPos - lastOriginPos) + origin.position;
+			itemRot = stick * back * itemRot;
 		}
 		lastBodyPos = body.position;
 		lastBodyRot = body.rotation;
+		lastOriginPos = origin.position;
+		lastOriginRot = origin.rotation;
 	}
 
 	private void Hold()
 	{
 		var hand = pickup.transform;
-		var scale = pickup.currentPlayer.GetAvatarEyeHeightAsMeters() * 0.05f;
+		var scale = pickup.currentPlayer.GetAvatarEyeHeightAsMeters() * 0.025f;
 		hand.localScale = Vector3.one * scale;
 
 		var forward = itemRot * Vector3.forward;
@@ -995,6 +1017,7 @@ public class Spray : UdonSharpBehaviour
 		// a trigger that is already pressed is not a click
 		menuPressed = true;
 		coneHeld = false;
+		depthEnd = End(1 - softness, 0, 0);
 		MoveMenu();
 		menu.gameObject.SetActive(true);
 	}
@@ -1027,14 +1050,17 @@ public class Spray : UdonSharpBehaviour
 		int now = zone;
 		int near = Mathf.Min((int)(turn / 60), 5);
 		float border = r * Mathf.Sin((30 - Mathf.Abs(turn - near * 60 - 30)) * Mathf.Deg2Rad);
-		if (r < hub) now = -1;
+		// a held cone does not let the hand go to the figures
+		if (r < hub || coneHeld) now = -1;
 		else if (r > ringStart && border > gap) now = near;
+		if (now != zone) Tick(zoneForce);
 		zone = now;
 
-		// Behind an end the row goes together with the hand, so the way back works at once
-		float place = Mathf.Clamp(z, 0, menuRow);
-		menuOrigin += forward * (z - place) * scale;
-		z = place;
+		// the row stands still, the panel stops at its ends
+		int end = End(z / menuRow, depthEnd, 0.04f);
+		if (end != depthEnd && end != 0) Tick(stopForce);
+		depthEnd = end;
+		z = Mathf.Clamp(z, 0, menuRow);
 		softness = 1 - z / menuRow;
 		menu.position = menuOrigin + forward * z * scale;
 
@@ -1042,17 +1068,52 @@ public class Spray : UdonSharpBehaviour
 		bool pressed = pull > (menuPressed ? 0.4f : 0.6f);
 		bool click = pressed && !menuPressed;
 		menuPressed = pressed;
-		if (click && zone >= 0) modes ^= 1 << zone;
+		if (click && zone >= 0)
+		{
+			modes ^= 1 << zone;
+			Tick(modeForce);
+		}
 		coneHeld = zone < 0 && pressed && (coneHeld || click);
-		if (coneHeld && r > 0.05f) cone = turn / 360;
+		if (!coneHeld) coneTurning = false;
+		else if (r > 0.05f)
+		{
+			if (!coneTurning)
+			{
+				// the place of the press is the first width
+				coneTurning = true;
+				coneTurn = turn;
+				coneEnd = 0;
+			}
+			// The hand can not jump from the widest cone to the narrowest one, only turn all the way back
+			else coneTurn += Mathf.DeltaAngle(coneTurn, turn);
+			// extra turns behind an end are forgotten
+			if (coneTurn > 720) coneTurn -= 360;
+			if (coneTurn < -360) coneTurn += 360;
+			end = End(coneTurn / 360, coneEnd, 0.02f);
+			if (end != coneEnd && end != 0) Tick(stopForce);
+			coneEnd = end;
+			cone = Mathf.Clamp01(coneTurn / 360);
+		}
 
 		// The ring stops where the settings end, the dot shows how far the hand is from the next zone
 		float angle = 0;
-		if (zone < 0) menuPoint = Around(turn, Mathf.Min(r, hub - 0.04f));
+		float last = 0;
+		if (zone < 0) menuPoint = Around(coneTurning ? cone * 360 : turn, Mathf.Min(r, hub - cursorRing));
 		else
 		{
-			angle = Mathf.Clamp(Mathf.DeltaAngle(zone * 60 + 30, turn), -lastAngle, lastAngle);
-			r = Mathf.Clamp(r, sizeStart, sizeEnd);
+			angle = Mathf.DeltaAngle(zone * 60 + 30, turn);
+			// aside from the middle of the zone and along it. The borders are straight, so the ring slides along them
+			float side = Mathf.Abs(Mathf.Sin(angle * Mathf.Deg2Rad)) * r;
+			float along = Mathf.Cos(angle * Mathf.Deg2Rad) * r;
+			float over = gap + cursorRing - (along * 0.5f - side * 0.8660254f);
+			if (over > 0)
+			{
+				side = Mathf.Max(side - over * 0.8660254f, 0);
+				along += over * 0.5f;
+			}
+			r = Mathf.Clamp(Mathf.Sqrt(side * side + along * along), sizeStart, sizeEnd);
+			last = LastAngle(r);
+			angle = Mathf.Sign(angle) * Mathf.Min(Mathf.Atan2(side, along) * Mathf.Rad2Deg, last);
 			menuPoint = Around(zone * 60 + 30 + angle, r);
 		}
 		if (dot.magnitude > 1.3f) dot *= 1.3f / dot.magnitude;
@@ -1060,7 +1121,7 @@ public class Spray : UdonSharpBehaviour
 		// the size grows slowly near the center: small drops need more precision
 		float far = Mathf.Clamp01((r - sizeStart) / (sizeEnd - sizeStart));
 		float drop = 0.01f + 0.24f * far * far;
-		angle = Mathf.Sign(angle) * Mathf.Clamp01((Mathf.Abs(angle) - stableAngle) / (lastAngle - stableAngle));
+		angle = Mathf.Sign(angle) * Mathf.Clamp01((Mathf.Abs(angle) - stableAngle) / (last - stableAngle));
 
 		menuMaterial.SetVector("_Cursor", new Vector4(menuPoint.x, menuPoint.y, zone, coneHeld ? 1 : 0));
 		menuMaterial.SetVector("_Brush", new Vector4(drop, angle, softness, modes));
@@ -1072,6 +1133,26 @@ public class Spray : UdonSharpBehaviour
 		width = 0.25f + 1.25f * cone;
 		if (zone < 0) style = new Vector4(0, 0, softness, 0);
 		else style = new Vector4(drop * scale / dist, angle, softness, zone + 1 + (modes >> zone & 1) * 8);
+	}
+
+	// Which end is reached, place is from 0 to 1. A trembling hand must not reach the same end many times,
+	// so it has to go away from the end by the margin first
+	private int End(float place, int last, float margin)
+	{
+		if (place <= (last < 0 ? margin : 0)) return -1;
+		if (place >= (last > 0 ? 1 - margin : 1)) return 1;
+		return 0;
+	}
+
+	private void Tick(float force)
+	{
+		localPlayer.PlayHapticEventInHand(pickup.currentHand, 0.05f, force, 1);
+	}
+
+	// Where the ring touches the border of a zone, the angle is from the middle of the zone
+	private float LastAngle(float r)
+	{
+		return 30 - Mathf.Asin((gap + cursorRing) / r) * Mathf.Rad2Deg;
 	}
 
 	// clockwise from the top
@@ -1095,7 +1176,7 @@ public class Spray : UdonSharpBehaviour
 		// the menu is made for the height of the eyes, and dist is 0.75 of it
 		float drop = style.x * 0.75f / menuMaterial.GetFloat("_Size");
 		float r = Mathf.Lerp(sizeStart, sizeEnd, Mathf.Sqrt(Mathf.Clamp01((drop - 0.01f) / 0.24f)));
-		float angle = style.y == 0 ? 0 : Mathf.Sign(style.y) * Mathf.Lerp(stableAngle, lastAngle, Mathf.Abs(style.y));
+		float angle = style.y == 0 ? 0 : Mathf.Sign(style.y) * Mathf.Lerp(stableAngle, LastAngle(r), Mathf.Abs(style.y));
 		menuPoint = Around(zone * 60 + 30 + angle, r);
 	}
 

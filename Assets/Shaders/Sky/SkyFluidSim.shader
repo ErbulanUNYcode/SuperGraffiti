@@ -3,23 +3,24 @@ Shader "CustomRenderTexture/SkyFluidSim"
 	Properties
 	{
 		_Vel ("Velocity", CUBE) = "black" {}
-		_Ambient ("Ambient flow, rad/s", Float) = 0.07
+		_Ambient ("Ambient flow, rad/s", Float) = 0.084
 		_Calm ("Flow calm down, 1/s", Float) = 0.25
-		_Push ("Turn push", Float) = 0.3
+		_Push ("Turn push", Float) = 0.45
 		_Burst ("Neon burst", Float) = 0.004
-		_Radius ("Brush radius, rad", Float) = 0.075
-		_Flow ("Paint flow, 1/s", Float) = 60
+		_Radius ("Push radius, rad", Float) = 0.075
+		_PaintRadius ("Paint radius, rad", Float) = 0.0675
+		_Flow ("Paint flow, 1/s", Float) = 48
 		_Fade ("Paint fade, 1/s", Float) = 0.045
-		_ColA ("Sky A", Color) = (0.10,0.13,0.22,1)
-		_ColB ("Sky B", Color) = (0.24,0.13,0.34,1)
-		_ColC ("Sky C", Color) = (0.08,0.28,0.33,1)
+		_ColA ("Sky A", Color) = (0.084,0.123,0.242,1)
+		_ColB ("Sky B", Color) = (0.242,0.097,0.374,1)
+		_ColC ("Sky C", Color) = (0.033,0.297,0.363,1)
 	}
 
 	CGINCLUDE
 	#include "UnityCustomRenderTexture.cginc"
 
 	samplerCUBE _Vel;
-	float _Ambient,_Calm,_Push,_Burst,_Radius,_Flow,_Fade;
+	float _Ambient,_Calm,_Push,_Burst,_Radius,_PaintRadius,_Flow,_Fade;
 	float4 _ColA,_ColB,_ColC;
 
 	// те же массивы, что и у холста
@@ -39,12 +40,12 @@ Shader "CustomRenderTexture/SkyFluidSim"
 	}
 
 	// вес мазка: расстояние до отрезка между прошлым и текущим кадром
-	float Brush(float3 n,float3 a,float3 b)
+	float Brush(float3 n,float3 a,float3 b,float radius)
 	{
 		float3 ab = b-a;
 		float t = saturate(dot(n-a,ab)/max(dot(ab,ab),1e-6));
 		float3 d = n-(a+ab*t);
-		return exp(-dot(d,d)/(_Radius*_Radius));
+		return exp(-dot(d,d)/(radius*radius));
 	}
 
 	// у неона все каналы больше единицы, оттенок лежит в избытке
@@ -108,7 +109,7 @@ Shader "CustomRenderTexture/SkyFluidSim"
 
 				// собственный вихревой шум неба
 				float3 g = 0;
-				for(int j=0;j<5;j++) g += K[j]*cos(dot(K[j],n)*1.6+_Time.y*(0.05+0.02*j)+j*1.7);
+				for(int j=0;j<5;j++) g += K[j]*cos(dot(K[j],n)*1.6+_Time.y*(0.06+0.024*j)+j*1.7);
 				v = lerp(v,cross(n,g)*_Ambient*0.4,1-exp(-dt*_Calm));
 
 				for(int k=0;k<8;k++)
@@ -118,9 +119,10 @@ Shader "CustomRenderTexture/SkyFluidSim"
 					float3 to = Forward(_Rot[k].xy);
 					// толкает только поворот баллончика
 					float3 move = (to-from)/dt*_Push;
-					move *= min(1,0.8/max(length(move),1e-4));
-					float w = Brush(n,from,to)*saturate(_Col[k].a*2);
-					v = lerp(v,move,w*0.25);
+					move *= min(1,1.2/max(length(move),1e-4));
+					float w = Brush(n,from,to,_Radius)*saturate(_Col[k].a*2);
+					// the same push at any frame rate, a quarter of the way in a frame at 72
+					v = lerp(v,move,w*(1-exp(-dt*20.7)));
 					if(IsNeon(_Col[k].rgb)) p += w*_Burst;
 				}
 
@@ -150,8 +152,8 @@ Shader "CustomRenderTexture/SkyFluidSim"
 				float2 f = 0;
 				for(int j=0;j<5;j++)
 				{
-					f.x += sin(dot(K[j],n)*1.3+_Time.y*0.04+j*2.1);
-					f.y += sin(dot(K[j].zxy,n)*1.7-_Time.y*0.03+j*1.3);
+					f.x += sin(dot(K[j],n)*1.3+_Time.y*0.048+j*2.1);
+					f.y += sin(dot(K[j].zxy,n)*1.7-_Time.y*0.036+j*1.3);
 				}
 				f = smoothstep(-1.6,1.6,f);
 				float3 sky = lerp(lerp(_ColA.rgb,_ColB.rgb,f.x),_ColC.rgb,f.y*0.6);
@@ -161,7 +163,7 @@ Shader "CustomRenderTexture/SkyFluidSim"
 				for(int k=0;k<8;k++)
 				{
 					if(_Col[k].a<=0) continue;
-					float w = Brush(n,Forward(_RotPrev[k].xy),Forward(_Rot[k].xy));
+					float w = Brush(n,Forward(_RotPrev[k].xy),Forward(_Rot[k].xy),_PaintRadius);
 					w = 1-exp(-w*_Col[k].a*_Flow*dt);
 					bool neon = IsNeon(_Col[k].rgb);
 					float3 p = _Col[k].rgb*_Col[k].rgb;

@@ -45,7 +45,8 @@ Shader "Graffiti/SprayMenu"
 			#define RING 0.39
 			#define GAP 0.05
 			#define STABLE 4
-			#define LAST 22
+			// the last angle at the far end of a zone, it is less near the center
+			#define LAST 24.6
 			#define RAD 0.01745329
 
 			float _RowLength,_RowCount,_RowSize,_RowFront,_RowBack,_Dark;
@@ -223,7 +224,8 @@ Shader "Graffiti/SprayMenu"
 				{
 					// around the zone: what a click does, smaller ones clockwise and paler ones counterclockwise
 					if(zone<0) return o;
-					float turn = v.vertex.x;
+					// 22 is the last one in the mesh
+					float turn = v.vertex.x*LAST/22;
 					float force = sign(turn)*saturate((abs(turn)-STABLE)/(LAST-STABLE));
 					place = Around(zone*60+30+turn)*1.13;
 					size = index==0?0.075:0.055*(1-0.9*saturate(force));

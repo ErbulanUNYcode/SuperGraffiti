@@ -36,7 +36,6 @@ public static class GraffitiPassesSetup
 		var paintCamera = GameObject.Find("RenderCamera").GetComponent<Camera>();
 		var markCamera = Copy(paintCamera.gameObject, "MarkCamera").GetComponent<Camera>();
 		markCamera.targetTexture = markTexture;
-		var markQuad = Copy(GameObject.Find("RenderQuad"), "MarkQuad").GetComponent<MeshRenderer>();
 
 		CreateZones("PaintZones", mesh, paintMaterial, Vector3.zero);
 		CreateZones("MarkZones", mesh, markMaterial, markOffset);
@@ -45,7 +44,6 @@ public static class GraffitiPassesSetup
 
 		var graffiti = new SerializedObject(Object.FindObjectOfType<Graffiti>());
 		graffiti.FindProperty("markMaterial").objectReferenceValue = markMaterial;
-		graffiti.FindProperty("markMeshRenderer").objectReferenceValue = markQuad;
 		graffiti.FindProperty("paintCamera").objectReferenceValue = paintCamera;
 		graffiti.FindProperty("markCamera").objectReferenceValue = markCamera;
 		graffiti.ApplyModifiedProperties();
